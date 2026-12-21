@@ -4,6 +4,6 @@ Name=rpi-vision
 Comment=Raw camera capture with live preview
 # Edit the path if the virtual environment is elsewhere. Copy this file to ~/.config/autostart/ to start the app at
 # login, and to ~/.local/share/applications/ for a menu entry.
-Exec=sh -c '$HOME/.venvs/rpi-vision/bin/rpi-vision gui --web 8080'
+Exec=sh -c '$HOME/.venvs/rpi-vision/bin/rpi-vision gui'
 Terminal=false
 Categories=Science;

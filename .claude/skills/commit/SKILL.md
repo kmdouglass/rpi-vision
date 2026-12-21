@@ -16,7 +16,7 @@ Never commit to `main`. If you are on `main`, create a branch first, named `<typ
 ## 2. Run the checks
 
 Run these from the repository root, in the development environment described in the README (the Nix shell, or a
-virtual environment with `pip install -e '.[gui,web,test]'`). Stop at the first failure.
+virtual environment with `pip install -e '.[gui,test]'`). Stop at the first failure.
 
 ```sh
 ruff format .
@@ -26,7 +26,7 @@ python -m pytest
 
 - `ruff format` rewrites files in place. Review what it changed and include those changes in the commit.
 - Fix lint warnings rather than silencing them. Use `# noqa` only with a comment that explains why.
-- Run the tests with PyQt and Pillow installed, so the GUI and web tests run instead of being skipped. Report any
+- Run the tests with PyQt installed, so the GUI tests run instead of being skipped. Report any
   skipped tests.
 - If a check fails, fix the cause and rerun all the checks. Do not commit with failing checks, and do not use
   `--no-verify`.

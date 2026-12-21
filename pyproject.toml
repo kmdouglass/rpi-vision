@@ -5,17 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rpi-vision"
 version = "0.1.0"
-description = "Raw camera capture for lab optical measurements on a Raspberry Pi, with a touch screen GUI and a web server"
+description = "Raw camera capture for lab optical measurements on a Raspberry Pi, with a touch screen GUI"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-# Raspberry Pi OS provides numpy, Picamera2, PyQt and Pillow as system packages (see README.md); the versions here are
+# Raspberry Pi OS provides numpy, Picamera2 and PyQt as system packages (see README.md); the versions here are
 # the oldest that Raspberry Pi OS Bookworm ships.
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 # Picamera2 is not on PyPI in a form that works with the Raspberry Pi's libcamera: install python3-picamera2 with apt.
 gui = ["PyQt6>=6.4"]
-web = ["Pillow>=9.4"]
 test = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
@@ -23,9 +22,6 @@ rpi-vision = "rpi_vision.__main__:main"
 
 [tool.setuptools]
 packages = ["rpi_vision"]
-
-[tool.setuptools.package-data]
-rpi_vision = ["web_page.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

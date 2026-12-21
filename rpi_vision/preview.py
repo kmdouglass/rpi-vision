@@ -1,4 +1,4 @@
-"""Preview images and exposure statistics computed from raw frames, shared by the GUI and the web server.
+"""Preview images and exposure statistics computed from raw frames, for the GUI.
 
 The preview shows the green channel of the raw Bayer data, linearly, because the measurements use linear raw values
 of the green pixels (the transmitted light through a GFP filter set falls mostly on them). What the preview shows is

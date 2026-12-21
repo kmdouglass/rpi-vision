@@ -20,8 +20,8 @@ your work changes something the documentation describes, update it in the same p
 ## Development environment
 
 Develop and test in the Nix shell defined in [`shell.nix`](shell.nix) (`nix-shell`, or direnv through
-[`.envrc`](.envrc)), which provides PyQt6 and Pillow so that the GUI and web tests run too. Everything runs on the
-simulated camera (`--simulate`). The Picamera2 backend can only be checked on the Raspberry Pi, which runs Raspberry
+[`.envrc`](.envrc)), which provides PyQt6 so that the GUI tests run too. Everything runs on the simulated camera
+(`--simulate`). The Picamera2 backend can only be checked on the Raspberry Pi, which runs Raspberry
 Pi OS's own Python packages, not the Nix shell. See [README.md](README.md) for both.
 
 ## Spelling

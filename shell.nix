@@ -1,5 +1,5 @@
-# The development shell: Python with everything the app and its tests need, including PyQt6 and Pillow, so that the GUI
-# and web tests run too. The Raspberry Pi does not use it: there the app runs on Raspberry Pi OS's own Python packages
+# The development shell: Python with everything the app and its tests need, including PyQt6, so that the GUI tests run
+# too. The Raspberry Pi does not use it: there the app runs on Raspberry Pi OS's own Python packages
 # (see README.md).
 let
 
@@ -14,7 +14,6 @@ let
 
   python = pkgs.python3.withPackages (ps: with ps; [
     numpy
-    pillow
     pip
     pyqt6
     pytest

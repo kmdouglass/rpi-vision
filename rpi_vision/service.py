@@ -1,4 +1,4 @@
-"""The camera service: the one owner of the camera, shared by the touch screen GUI and the web server.
+"""The camera service: the one owner of the camera, which front ends such as the touch screen GUI use.
 
 It runs the camera in a thread of its own, keeps the latest frame for previews, applies the settings that clients
 change, and runs captures. Clients never touch the backend; they call the methods here, which are thread-safe.
@@ -102,7 +102,15 @@ class CameraService:
             self._running = False
             self._lock.notify_all()
         if self._thread is not None:
-            self._thread.join(timeout=10)
+            # The thread finishes the frame it is waiting for, which takes up to one exposure, then saves what a
+            # running capture has so far. Allow for a few long exposures before giving up on it.
+            timeout = 10.0 + 3 * self.settings.exposure_us / 1e6
+            self._thread.join(timeout=timeout)
+            if self._thread.is_alive():
+                # Closing the camera or the writer now would race the thread, which still uses both. It is a
+                # daemon thread, so leave everything to the end of the process.
+                log.error("the camera thread did not stop within %.0f s; not closing the camera", timeout)
+                return
             self._thread = None
         self._writer.shutdown(wait=True)
         try:

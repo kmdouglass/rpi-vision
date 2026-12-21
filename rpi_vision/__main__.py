@@ -1,12 +1,10 @@
-"""Command line: `rpi-vision gui`, `rpi-vision web` or `rpi-vision modes`."""
+"""Command line: `rpi-vision gui` or `rpi-vision modes`."""
 
 from __future__ import annotations
 
 import argparse
 import logging
-import signal
 import sys
-import threading
 from pathlib import Path
 
 from .backend import Backend
@@ -41,21 +39,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    gui = sub.add_parser("gui", help="touch screen GUI (optionally with the web server)")
+    gui = sub.add_parser("gui", help="touch screen GUI")
     gui.add_argument("--windowed", action="store_true", help="800x480 window instead of full screen")
-    gui.add_argument("--web", metavar="[HOST:]PORT", help="also serve the web interface, for example --web 8080")
-
-    web = sub.add_parser("web", help="web server only, without a display")
-    web.add_argument("--host", default="0.0.0.0", help="address to bind (default all interfaces)")
-    web.add_argument("--port", type=int, default=8080)
 
     sub.add_parser("modes", help="list the camera's sensor modes and limits, then exit")
     return parser.parse_args(argv)
-
-
-def split_host_port(text: str) -> tuple[str, int]:
-    host, _, port = text.rpartition(":")
-    return host or "0.0.0.0", int(port)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,33 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(exposure_us=args.exposure_ms * 1000, gain=args.gain, label=args.label)
     service = CameraService(backend, args.out, settings)
     service.start()
-    server = None
     try:
-        if args.command == "web":
-            from .web import serve
-
-            server = serve(service, args.host, args.port)
-            print(f"Serving on {server.url} (Ctrl+C to stop); saving to {args.out}")
-            stop = threading.Event()
-            signal.signal(signal.SIGTERM, lambda *_: stop.set())
-            try:
-                stop.wait()
-            except KeyboardInterrupt:
-                pass
-            return 0
-
         from . import gui
 
-        web_url = None
-        if args.web:
-            from .web import serve
-
-            server = serve(service, *split_host_port(args.web))
-            web_url = server.url
-        return gui.run(service, fullscreen=not args.windowed, web_url=web_url, argv=[sys.argv[0]])
+        return gui.run(service, fullscreen=not args.windowed, argv=[sys.argv[0]])
     finally:
-        if server is not None:
-            server.stop()
         service.stop()
 
 

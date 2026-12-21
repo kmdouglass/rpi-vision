@@ -30,8 +30,8 @@ statistics use the two green channels of the Bayer mosaic.
 ## Architecture
 
 ```
-            touch screen GUI (gui.py, PyQt)        web server (web.py, stdlib http.server + Pillow)
-                          \                           /
+                           touch screen GUI (gui.py, PyQt)
+                                       |
                            CameraService (service.py)  <- the only owner of the camera; thread-safe
                           /            |             \
       preview.py (green channel,   storage.py (.npy,    backend.py (protocol)
@@ -39,14 +39,14 @@ statistics use the two green channels of the Bayer mosaic.
                                                            |-- simulated.py (synthetic BFP, no hardware)
 ```
 
-- **One process owns the camera.** libcamera lets only one process open it, so the GUI and the web server are two
-  front ends on one `CameraService` in the same process (`rpi-vision gui --web 8080`), or the web server runs alone
-  without a display (`rpi-vision web`).
+- **One process owns the camera.** libcamera lets only one process open it, so every front end goes through one
+  `CameraService` in the same process. The touch screen GUI is the only front end for now. A way to work with the
+  camera from another computer is still to be designed, and would be a second front end on the same service.
 - **The preview is made from the raw stream,** not the image signal processor's output: the green pixels of the Bayer
   mosaic, scaled linearly from the black level to the white level (or to the brightest pixel, with *Auto*). Saturated
   pixels are red. What the preview shows is what gets saved.
 - **The simulated camera** renders a phase contrast BFP (pupil, annulus, ring) with linear signal, noise and 12-bit
-  saturation, so the GUI, the web server and the tests run on any computer (`--simulate`).
+  saturation, so the GUI and the tests run on any computer (`--simulate`).
 
 ### Why Python and not Rust
 

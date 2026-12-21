@@ -1,8 +1,7 @@
 # rpi-vision
 
 Raw camera capture for lab optical measurements on a Raspberry Pi. It shows a live, linear preview of the sensor's raw
-green pixels on a touch screen and in a web browser, gives manual control of exposure, gain and a region of interest
-(ROI), and saves raw 12-bit frames with a JSON file of their metadata. Its first use is imaging the back focal plane
+green pixels on a touch screen, gives manual control of exposure, gain and a region of interest (ROI), and saves raw 12-bit frames with a JSON file of their metadata. Its first use is imaging the back focal plane
 of a microscope objective. The design and its reasons are in [docs/design.md](docs/design.md).
 
 Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX477) and the official 7" Touch Display
@@ -13,7 +12,7 @@ Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX47
 On Raspberry Pi OS (Bookworm or later), with the camera connected and detected (`rpicam-hello --list-cameras`):
 
 ```sh
-sudo apt install -y python3-picamera2 python3-pyqt5 python3-pil   # or python3-pyqt6
+sudo apt install -y python3-picamera2 python3-pyqt5               # or python3-pyqt6
 git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
 ~/.venvs/rpi-vision/bin/pip install -e ~/src/rpi-vision
@@ -44,14 +43,12 @@ the Picamera2 backend against real hardware.
 ## Use
 
 ```sh
-rpi-vision gui                     # full screen on the touch display
-rpi-vision gui --web 8080          # and the web interface at http://<pi>.local:8080/
-rpi-vision web --port 8080         # web interface only
+rpi-vision gui                         # full screen on the touch display
 rpi-vision --simulate gui --windowed   # on a computer without a camera
 ```
 
-Common options go before the command: `--out DIR` (default `~/rpi-vision-captures`), `--label TEXT`, `--exposure-ms`, `--gain`.
-Keyboard: Space captures, Esc quits.
+Common options go before the command: `--out DIR` (default `~/rpi-vision-captures`), `--label TEXT`,
+`--exposure-ms`, `--gain`. Keyboard: Space captures, Esc quits.
 
 **Touch screen.** The preview takes 640x480 on the left, with the actual exposure and gain and the statistics of the
 green pixels in the ROI (maximum, mean, black level, headroom in stops before saturation, saturated fraction) at the
@@ -66,9 +63,8 @@ top, and a log-scaled histogram at the bottom right (the last bin, red, is satur
   label, and *Quit app*.
 - **Capture:** waits until a frame shows the requested exposure and gain (at most 15 frames), then saves.
 
-**Web.** The same controls in a browser, plus typed values, a live MJPEG preview (10 fps) and downloads of this
-session's captures. It has **no authentication**: use it only on a network you trust, or bind it to localhost
-(`--web 127.0.0.1:8080`) and use an SSH tunnel.
+For now the app is used only on the Pi's touch screen. To analyze captures on another computer, copy them off the
+Pi, for example on a USB drive.
 
 ## Files
 
@@ -98,20 +94,20 @@ native DN, and converts `SensorBlackLevels` (given on a 16-bit scale) the same w
 ## Develop and test
 
 The tests and the simulated camera run on any computer. With Nix, `nix-shell` (or direnv, through
-[`.envrc`](.envrc)) provides Python, PyQt6, Pillow, pytest and ruff, and installs the app in editable mode into
+[`.envrc`](.envrc)) provides Python, PyQt6, pytest and ruff, and installs the app in editable mode into
 `.venv`. Without Nix, use a virtual environment:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[gui,web,test]'
+pip install -e '.[gui,test]'
 ```
 
 Then:
 
 ```sh
 ruff format . && ruff check .
-python -m pytest                      # GUI and web tests are skipped without PyQt or Pillow
-rpi-vision --simulate gui --windowed --web 8080
+python -m pytest                      # the GUI tests are skipped without PyQt
+rpi-vision --simulate gui --windowed
 ```
 
 The commit procedure is in [`.claude/skills/commit/SKILL.md`](.claude/skills/commit/SKILL.md), and the conventions for

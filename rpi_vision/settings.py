@@ -1,4 +1,4 @@
-"""Capture settings shared by the GUI and the web server, and the arithmetic of stepping them."""
+"""Capture settings and the arithmetic of stepping them."""
 
 from __future__ import annotations
 

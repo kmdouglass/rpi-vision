@@ -15,7 +15,7 @@ from rpi_vision.settings import Roi
 @pytest.fixture
 def window(service):
     app = gui.QtWidgets.QApplication.instance() or gui.QtWidgets.QApplication(["test"])
-    win = gui.MainWindow(service, "http://pi.local:8080/")
+    win = gui.MainWindow(service)
     win.resize(800, 480)
     win.show()
     yield app, win
@@ -93,7 +93,7 @@ def test_overlay_marks_saturation(window, service):
 
 def test_menu_applies_mode_formats_and_label(window, service):
     _, win = window
-    dialog = gui.MenuDialog(service, win.web_url, win)
+    dialog = gui.MenuDialog(service, win)
     dialog.mode_buttons[1].setChecked(True)
     dialog.save_npy.setChecked(False)
     dialog.label.setText("  dark frame ")

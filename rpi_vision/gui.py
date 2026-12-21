@@ -7,6 +7,7 @@ exposure, gain, the number of frames, the ROI and the view, a menu, and the capt
 from __future__ import annotations
 
 import math
+import signal
 from typing import Any
 
 import numpy as np
@@ -203,7 +204,7 @@ class MenuDialog(QtWidgets.QDialog):
 
     quit_requested = QtCore.pyqtSignal()
 
-    def __init__(self, service: CameraService, web_url: str | None, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(self, service: CameraService, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self.service = service
         self.setWindowTitle("Settings")
@@ -239,10 +240,7 @@ class MenuDialog(QtWidgets.QDialog):
         label_row.addWidget(self.label, 1)
         layout.addLayout(label_row)
 
-        info = f"Saving to {service.out_dir}"
-        if web_url:
-            info += f"\nWeb: {web_url}"
-        info_label = QtWidgets.QLabel(info)
+        info_label = QtWidgets.QLabel(f"Saving to {service.out_dir}")
         info_label.setObjectName("status")
         info_label.setWordWrap(True)
         layout.addWidget(info_label)
@@ -276,10 +274,9 @@ class MenuDialog(QtWidgets.QDialog):
 
 
 class MainWindow(QtWidgets.QWidget):
-    def __init__(self, service: CameraService, web_url: str | None = None) -> None:
+    def __init__(self, service: CameraService) -> None:
         super().__init__()
         self.service = service
-        self.web_url = web_url
         self.setWindowTitle("rpi-vision")
         self.setStyleSheet(STYLE)
         self._last_sequence = -1
@@ -383,7 +380,7 @@ class MainWindow(QtWidgets.QWidget):
         self.roi_button.setChecked(False)
 
     def _open_menu(self) -> None:
-        dialog = MenuDialog(self.service, self.web_url, self)
+        dialog = MenuDialog(self.service, self)
         dialog.setStyleSheet(STYLE)
         dialog.quit_requested.connect(self.close)
         dialog.resize(self.size())
@@ -451,15 +448,25 @@ def overlay_text(stats: preview.ExposureStats, has_roi: bool) -> str:
     return f"Actual exposure {exposure}, gain {gain}\n{line2}"
 
 
-def run(
-    service: CameraService, *, fullscreen: bool = True, web_url: str | None = None, argv: list[str] | None = None
-) -> int:
+def run(service: CameraService, *, fullscreen: bool = True, argv: list[str] | None = None) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv or ["rpi-vision"])
-    window = MainWindow(service, web_url)
+    window = MainWindow(service)
     if fullscreen:
         window.showFullScreen()
     else:
         window.resize(800, 480)
         window.show()
-    exec_ = getattr(app, "exec", None) or app.exec_
-    return int(exec_())
+    # Quit through Qt on SIGTERM (logout, shutdown) and SIGINT (Ctrl+C), so that the caller releases the camera and
+    # a capture being saved is finished. Python runs signal handlers only between bytecodes, so a timer wakes the
+    # interpreter while Qt waits for events.
+    previous = {sig: signal.signal(sig, lambda *_: app.quit()) for sig in (signal.SIGTERM, signal.SIGINT)}
+    wake = QtCore.QTimer()
+    wake.timeout.connect(lambda: None)
+    wake.start(200)
+    try:
+        exec_ = getattr(app, "exec", None) or app.exec_
+        return int(exec_())
+    finally:
+        wake.stop()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
