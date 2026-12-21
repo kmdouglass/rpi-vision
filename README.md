@@ -9,15 +9,18 @@ Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX47
 
 ## Install on the Raspberry Pi
 
-On Raspberry Pi OS (Bookworm or later), with the camera connected and detected (`rpicam-hello --list-cameras`):
+On Raspberry Pi OS Trixie (Debian 13), with the camera connected and detected (`rpicam-hello --list-cameras`):
 
 ```sh
-sudo apt install -y python3-picamera2 python3-pyqt5 python3-setuptools python3-wheel   # or python3-pyqt6
+sudo apt install -y python3-picamera2 python3-pyqt6 python3-setuptools python3-wheel
 git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
 ~/.venvs/rpi-vision/bin/pip install --no-deps --no-build-isolation -e ~/src/rpi-vision   # see Dependencies
 ~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
 ```
+
+The app is developed for Trixie. Bookworm should work too, with `python3-pyqt5` if `python3-pyqt6` is missing, but
+it is not tested there.
 
 ### Dependencies
 

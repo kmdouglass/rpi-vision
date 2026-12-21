@@ -14,7 +14,7 @@ import numpy as np
 
 try:
     from PyQt6 import QtCore, QtGui, QtWidgets
-except ImportError:  # Raspberry Pi OS Bookworm installs PyQt5 alongside Picamera2
+except ImportError:  # PyQt6 is preferred (python3-pyqt6 on Raspberry Pi OS Trixie); PyQt5 for older systems
     from PyQt5 import QtCore, QtGui, QtWidgets  # type: ignore[no-redef]
 
 from . import preview
