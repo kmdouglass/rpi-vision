@@ -48,6 +48,35 @@ statistics use the two green channels of the Bayer mosaic.
 - **The simulated camera** renders a phase contrast BFP (pupil, annulus, ring) with linear signal, noise and 12-bit
   saturation, so the GUI and the tests run on any computer (`--simulate`).
 
+### Threads
+
+Everything runs in one process, with three threads of the app's own:
+
+- **Main thread: the Qt GUI.** It runs the Qt event loop. A timer calls `MainWindow.refresh()`, which takes the
+  latest frame from the service and renders the preview, the statistics and the histogram (`preview.py`) on this
+  thread.
+- **Camera thread (`rpi-vision-camera`): `CameraService._run`.** It is the only thread that calls the backend. It
+  waits for frames, applies changes of exposure, gain and sensor mode, and takes the frames of a capture.
+- **Writer thread (`rpi-vision-writer`):** a one-worker `ThreadPoolExecutor` in the service. It writes the `.npy`
+  and `.json` files (`storage.py`), so that a slow SD card does not hold up the camera.
+
+The threads share state only through `CameraService`, under one `threading.Condition`:
+
+- **Commands change state, the camera thread acts.** The GUI calls `update()` and `request_capture()`, which only
+  change that state under the lock; the camera thread applies them on its next frame.
+- **Frames are shared, not copied.** The camera thread publishes each frame as the latest, and the GUI reads it.
+  Nothing changes a frame after it is published (a capture crops with `dataclasses.replace`, which makes a new
+  frame), so no copy is needed. `Frame` is not a frozen dataclass, so this is a convention to keep.
+- **One capture at a time.** The camera thread passes a finished burst to the writer and goes back to previewing. A
+  new capture is refused while one is pending, running or being written, which bounds memory at 512 MiB of raw
+  data.
+
+Picamera2 and libcamera run threads of their own as well, to handle completed requests.
+
+Under the GIL, Python code in one thread can delay the others. NumPy releases the GIL during large array
+operations, which keeps the effect small. Still, rendering full-resolution frames (4056x3040) on the GUI thread is
+the first place to look if the touch screen feels slow on the Pi.
+
 ### Why Python and not Rust
 
 The capture side decides it. Picamera2 is the Raspberry Pi's official, maintained Python library for libcamera, with
