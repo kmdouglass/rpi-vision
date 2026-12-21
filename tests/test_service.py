@@ -134,3 +134,23 @@ def test_a_failed_capture_is_recorded(service, monkeypatch):
     assert result.error == "OSError: No space left on device" and result.files == ()
     assert service.message == f"Capture {result.name} failed: OSError: No space left on device"
     assert not service.busy
+
+
+def test_a_capture_uses_settings_changed_while_it_waited(service, monkeypatch):
+    original = service.backend.next_frame
+    changed = False
+
+    def next_frame(dng_path=None):
+        nonlocal changed
+        frame = original(dng_path)
+        if service._pending and not changed:
+            # The user changes the frame count and the label while the frame before the capture is exposed.
+            service.update(n_frames=3, label="changed")
+            changed = True
+        return frame
+
+    monkeypatch.setattr(service.backend, "next_frame", next_frame)
+    assert service.request_capture()
+    wait_idle(service)
+    (result,) = service.captures()
+    assert changed and result.n_frames == 3 and result.name.endswith("_changed")

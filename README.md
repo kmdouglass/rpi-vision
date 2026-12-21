@@ -12,10 +12,10 @@ Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX47
 On Raspberry Pi OS (Bookworm or later), with the camera connected and detected (`rpicam-hello --list-cameras`):
 
 ```sh
-sudo apt install -y python3-picamera2 python3-pyqt5               # or python3-pyqt6
+sudo apt install -y python3-picamera2 python3-pyqt5 python3-setuptools python3-wheel   # or python3-pyqt6
 git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
-~/.venvs/rpi-vision/bin/pip install --no-deps -e ~/src/rpi-vision  # the app only; see Dependencies
+~/.venvs/rpi-vision/bin/pip install --no-deps --no-build-isolation -e ~/src/rpi-vision   # see Dependencies
 ~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
 ```
 
@@ -26,8 +26,9 @@ On the Pi, every dependency comes from Raspberry Pi OS through apt, and pip inst
 - **The camera stack must come from Raspberry Pi.** Picamera2 needs the Raspberry Pi's own build of libcamera, which
   matches its kernel and comes with Raspberry Pi OS. Do not install Picamera2 or PyQt from PyPI on the Pi.
 - **The OS release is the pin.** Within one Raspberry Pi OS release, apt packages change only for bug and security
-  fixes. `--no-deps` keeps pip from resolving anything: a missing dependency fails at import instead of being fetched
-  from PyPI.
+  fixes. pip downloads nothing: `--no-deps` keeps it from resolving dependencies, so a missing one fails at import
+  instead of being fetched from PyPI, and `--no-build-isolation` makes it build the app with apt's setuptools. The
+  Pi needs no network access after the apt install.
 - **A new dependency** comes from apt if Raspberry Pi OS packages it (add it to the `apt install` line above). If it
   does not, install it into the venv from a lock file with hashes (`pip install --require-hashes --no-deps -r ...`),
   and check that its wheel works with apt's numpy. Analysis that the Pi does not need runs on another computer.
@@ -50,7 +51,7 @@ git -C ~/src/rpi-vision pull --ff-only
 ```
 
 and restart the app. The install is editable, so it picks up the new code; run
-`pip install --no-deps -e ~/src/rpi-vision` again only when `pyproject.toml` changed. After installing or upgrading Raspberry Pi OS, run `rpi-vision modes` and an
+`pip install --no-deps --no-build-isolation -e ~/src/rpi-vision` again only when `pyproject.toml` changed. After installing or upgrading Raspberry Pi OS, run `rpi-vision modes` and an
 exposure series to check that the raw values are still linear and the black level is right: the tests cannot check
 the Picamera2 backend against real hardware.
 

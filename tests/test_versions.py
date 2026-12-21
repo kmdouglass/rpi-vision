@@ -37,3 +37,14 @@ def test_debian_packages_keeps_only_installed_ones(tmp_path, monkeypatch):
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     assert versions._debian_packages(versions.CAMERA_PACKAGES) == {"python3-picamera2": "0.3.31-1"}
+
+
+def test_a_failing_dpkg_query_does_not_stop_the_app(monkeypatch):
+    import subprocess
+
+    def run(*args, **kwargs):
+        raise subprocess.TimeoutExpired("dpkg-query", 10)
+
+    monkeypatch.setattr(versions.shutil, "which", lambda _: "/usr/bin/dpkg-query")
+    monkeypatch.setattr(versions.subprocess, "run", run)
+    assert versions._debian_packages(versions.CAMERA_PACKAGES) == {}

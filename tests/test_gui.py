@@ -105,3 +105,12 @@ def test_menu_applies_mode_formats_and_label(window, service):
     # The simulated camera has no DNG, so the .npy stays on: a capture must save its pixels in some format.
     assert (s.mode_index, s.save_npy, s.label) == (1, True, "dark frame")
     assert not dialog.save_dng.isEnabled()
+
+
+def test_roi_drawn_on_a_frame_of_the_previous_mode_is_scaled(window, service):
+    app, win = window
+    pump(app)
+    assert win.preview.frame_size == service.modes[0].size
+    service.update(mode_index=1)  # twice the resolution; the preview still shows a frame of mode 0
+    win._roi_selected(Roi(100, 200, 300, 400))
+    assert service.settings.roi == Roi(200, 400, 600, 800)

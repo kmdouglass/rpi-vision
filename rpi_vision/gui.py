@@ -376,6 +376,12 @@ class MainWindow(QtWidgets.QWidget):
 
     def _roi_selected(self, roi: Roi | None) -> None:
         if roi is not None:
+            # Right after a change of sensor mode, the preview can still show a frame of the old mode, in whose pixels
+            # the ROI was drawn. Both modes see the whole sensor, so scale it.
+            (shown_w, shown_h), (w, h) = self.preview.frame_size, self.service.mode.size
+            if (shown_w, shown_h) != (w, h):
+                fx, fy = w / shown_w, h / shown_h
+                roi = Roi(round(roi.x * fx), round(roi.y * fy), round(roi.width * fx), round(roi.height * fy))
             self.service.update(roi=roi)
         self.roi_button.setChecked(False)
         self._update_controls()
@@ -415,6 +421,9 @@ class MainWindow(QtWidgets.QWidget):
         self.status.setStyleSheet("color: #f66;" if error else "")
         if frame is None or frame.sequence == self._last_sequence:
             return
+        h, w = frame.raw.shape
+        if (w, h) != self.service.mode.size:
+            return  # a frame of the previous sensor mode, which the current ROI does not fit
         self._last_sequence = frame.sequence
         s = self.service.settings
         zoom = self.zoom_button.isChecked() and s.roi is not None
@@ -426,7 +435,6 @@ class MainWindow(QtWidgets.QWidget):
         )
         result = preview.render(frame, s.roi, view)
         self.preview.overlay_text = overlay_text(result.stats, s.roi is not None)
-        h, w = frame.raw.shape
         self.preview.show_preview(result, s.roi, (w, h), zoom)
 
     def keyPressEvent(self, event: Any) -> None:

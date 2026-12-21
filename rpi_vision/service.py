@@ -278,8 +278,10 @@ class CameraService:
 
                 if capture_due and (is_settled(frame, settings) or frames_since_change >= SETTLE_TIMEOUT_FRAMES):
                     with self._lock:
-                        if self._mode_dirty or self._controls_dirty:
-                            continue  # settings changed meanwhile: apply them first
+                        if self._settings != settings:
+                            # Settings changed while this frame was exposed: take the capture with the new ones, after
+                            # the next frame (and after the camera settles, if exposure, gain or mode changed).
+                            continue
                         requested_at = self._pending.popleft()
                         self._capturing = True
                     try:

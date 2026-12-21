@@ -31,13 +31,16 @@ pkgs.mkShellNoCC {
 
   # The app is installed in editable mode into a virtual environment that sees the shell's Python packages, so the
   # `rpi-vision` command is on the PATH. The environment lives in the repository (git-ignored) and is recreated when the
-  # shell's Python changes or its interpreter link no longer resolves.
+  # shell's Python changes, its interpreter link no longer resolves, or the last install failed (the marker is written
+  # only after a successful one).
   shellHook = ''
-    venv="$PWD/.venv"
+    root="${toString ./.}"
+    venv="$root/.venv"
     if [ "$(cat "$venv/.nix-python" 2>/dev/null)" != "${python}" ] || [ ! -e "$venv/bin/python" ]; then
-      ${python}/bin/python -m venv --clear --system-site-packages "$venv"
-      "$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation --editable "$PWD"
-      echo "${python}" > "$venv/.nix-python"
+      ${python}/bin/python -m venv --clear --system-site-packages "$venv" \
+        && "$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation \
+          --editable "$root" \
+        && echo "${python}" > "$venv/.nix-python"
     fi
     export VIRTUAL_ENV="$venv"
     export PATH="$venv/bin:$PATH"

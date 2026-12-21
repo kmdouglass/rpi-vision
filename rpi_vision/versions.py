@@ -6,6 +6,7 @@ versions can change with any `apt upgrade`. Recording them with every capture te
 
 from __future__ import annotations
 
+import logging
 import platform
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ from typing import Any
 import numpy as np
 
 from . import __version__
+
+log = logging.getLogger(__name__)
 
 # Raspberry Pi OS packages of the camera stack. The libcamera and libpisp library packages carry their ABI version in
 # their names (for example libcamera0.5), hence the patterns.
@@ -77,13 +80,18 @@ def _debian_packages(patterns: tuple[str, ...]) -> dict[str, str]:
         return {}
     # check=False: dpkg-query exits with an error when a pattern matches nothing, which is normal (for example on a Pi
     # without rpicam-apps); the packages it did find are still on its output.
-    result = subprocess.run(
-        [dpkg_query, "--show", "--showformat=${db:Status-Abbrev}\t${Package}\t${Version}\n", *patterns],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [dpkg_query, "--show", "--showformat=${db:Status-Abbrev}\t${Package}\t${Version}\n", *patterns],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # The versions are a record, not a requirement: never keep the camera from starting because of them.
+        log.warning("could not read the Debian package versions: %s", exc)
+        return {}
     packages = {}
     for line in result.stdout.splitlines():
         status, _, rest = line.partition("\t")
