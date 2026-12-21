@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=66"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpi-vision"
+version = "0.1.0"
+description = "Raw camera capture for lab optical measurements on a Raspberry Pi, with a touch screen GUI"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# Raspberry Pi OS provides numpy, Picamera2 and PyQt as system packages (see README.md). The minimums here are the
+# versions of Raspberry Pi OS Bookworm; Trixie, which the app is developed for, ships newer ones.
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+# Picamera2 is not on PyPI in a form that works with the Raspberry Pi's libcamera: install python3-picamera2 with apt.
+gui = ["PyQt6>=6.4"]
+test = ["pytest>=7", "ruff>=0.4"]
+
+[project.scripts]
+rpi-vision = "rpi_vision.__main__:main"
+
+[tool.setuptools]
+packages = ["rpi_vision"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
