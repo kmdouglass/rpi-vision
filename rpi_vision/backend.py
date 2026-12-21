@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol
 
 import numpy as np
@@ -37,24 +39,44 @@ class SensorMode:
         return text
 
 
-@dataclass
+@dataclass(frozen=True)
 class Frame:
     """A raw frame, as the sensor delivered it.
 
     `raw` holds the Bayer mosaic as uint16 in the sensor's native digital numbers (DN), right-aligned: 0 to
     2**bit_depth - 1, black level included. `black_levels` are in the same units, in the order libcamera reports them
     (R, Gr, Gb, B).
+
+    A frame is immutable, so that threads can share it without copies: the camera thread publishes it, and the GUI
+    and the writer read it. `raw` is a read-only view, and `metadata` and `extra` are read-only mappings. To change a
+    frame, make a new one with `dataclasses.replace`.
     """
 
     raw: np.ndarray
     bayer_order: str
     bit_depth: int
     black_levels: tuple[float, ...]
-    metadata: dict[str, Any]
+    metadata: Mapping[str, Any]
     received: datetime
     sequence: int
     dng_path: Path | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        raw = np.asarray(self.raw)
+        if raw.ndim != 2 or raw.dtype != np.uint16:
+            raise ValueError(f"raw must be a 2D uint16 array, not {raw.ndim}D {raw.dtype}")
+        if not 1 <= self.bit_depth <= 16:
+            raise ValueError(f"bit depth must be 1 to 16, not {self.bit_depth}")
+        if self.sequence < 0:
+            raise ValueError(f"sequence must not be negative, not {self.sequence}")
+        # A read-only view: the caller's array keeps its own flags, but nothing can write through the frame.
+        view = raw.view()
+        view.flags.writeable = False
+        object.__setattr__(self, "raw", view)
+        object.__setattr__(self, "black_levels", tuple(float(b) for b in self.black_levels))
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
+        object.__setattr__(self, "extra", MappingProxyType(dict(self.extra)))
 
     @property
     def white_level(self) -> int:

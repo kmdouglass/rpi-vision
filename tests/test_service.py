@@ -1,5 +1,6 @@
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import numpy as np
@@ -65,10 +66,8 @@ def test_is_settled():
     frame = Frame(np.zeros((2, 2), np.uint16), "RGGB", 12, (0,) * 4, {}, datetime.now(UTC), 1)
     s = Settings(exposure_us=10_000, gain=2.0)
     assert is_settled(frame, s)  # no metadata: nothing to compare
-    frame.metadata.update(ExposureTime=9_990, AnalogueGain=2.0)
-    assert is_settled(frame, s)
-    frame.metadata.update(ExposureTime=5_000)
-    assert not is_settled(frame, s)
+    assert is_settled(replace(frame, metadata={"ExposureTime": 9_990, "AnalogueGain": 2.0}), s)
+    assert not is_settled(replace(frame, metadata={"ExposureTime": 5_000, "AnalogueGain": 2.0}), s)
 
 
 class FlakyBackend(SimulatedBackend):

@@ -65,8 +65,8 @@ The threads share state only through `CameraService`, under one `threading.Condi
 - **Commands change state, the camera thread acts.** The GUI calls `update()` and `request_capture()`, which only
   change that state under the lock; the camera thread applies them on its next frame.
 - **Frames are shared, not copied.** The camera thread publishes each frame as the latest, and the GUI reads it.
-  Nothing changes a frame after it is published (a capture crops with `dataclasses.replace`, which makes a new
-  frame), so no copy is needed. `Frame` is not a frozen dataclass, so this is a convention to keep.
+  `Frame` is immutable, so no copy is needed: a frozen dataclass whose pixels are a read-only array view and whose
+  metadata is a read-only mapping. A capture crops with `dataclasses.replace`, which makes a new frame.
 - **One capture at a time.** The camera thread passes a finished burst to the writer and goes back to previewing. A
   new capture is refused while one is pending, running or being written, which bounds memory at 512 MiB of raw
   data.
