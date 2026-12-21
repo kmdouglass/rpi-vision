@@ -63,12 +63,15 @@ def test_roi_drag_maps_to_raw_pixels(window, service):
     assert abs(roi.x - w / 4) <= 2 and abs(roi.width - w / 2) <= 4
     assert abs(roi.y - h / 4) <= 2 and abs(roi.height - h / 2) <= 4
     assert not win.roi_button.isChecked()
-    win.zoom_button.setChecked(True)
+    assert win.zoom_button.isEnabled()
+    win.zoom_button.click()  # a click, unlike setChecked, does nothing on a disabled button
+    assert win.zoom_button.isChecked()
     win._last_sequence = -1
     pump(app)
     assert p.result.region == tuple(roi.as_list())
     win.full_button.click()
     assert service.settings.roi is None
+    assert not win.zoom_button.isEnabled() and not win.zoom_button.isChecked()
 
 
 def test_capture_button(window, service):
@@ -99,5 +102,6 @@ def test_menu_applies_mode_formats_and_label(window, service):
     dialog.label.setText("  dark frame ")
     dialog.accept()
     s = service.settings
-    assert (s.mode_index, s.save_npy, s.label) == (1, False, "dark frame")
-    assert not dialog.save_dng.isEnabled()  # the simulated camera has no DNG
+    # The simulated camera has no DNG, so the .npy stays on: a capture must save its pixels in some format.
+    assert (s.mode_index, s.save_npy, s.label) == (1, True, "dark frame")
+    assert not dialog.save_dng.isEnabled()

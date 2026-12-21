@@ -83,6 +83,8 @@ class CameraService:
         self._captures: deque[CaptureResult] = deque(maxlen=200)
         self._message = ""
         self._error: str | None = None
+        # The status to show once frames arrive again after a camera error.
+        self._message_after_error = "Camera restarted"
         self._running = False
         self._thread: threading.Thread | None = None
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rpi-vision-writer")
@@ -214,6 +216,9 @@ class CameraService:
             roi = Roi(round(roi.x * fx), round(roi.y * fy), round(roi.width * fx), round(roi.height * fy))
         if roi is not None:
             roi = roi.aligned(mode.size)
+        save_dng = bool(new.save_dng) and self.backend.supports_dng
+        # Without either format a capture would save only its metadata, so the .npy stays on.
+        save_npy = bool(new.save_npy) or not save_dng
         return replace(
             new,
             mode_index=mode_index,
@@ -221,8 +226,8 @@ class CameraService:
             gain=round(clamp(float(new.gain), *self.gain_limits), 3),
             n_frames=int(clamp(int(new.n_frames), 1, max_frames(mode))),
             roi=roi,
-            save_npy=bool(new.save_npy),
-            save_dng=bool(new.save_dng) and self.backend.supports_dng,
+            save_npy=save_npy,
+            save_dng=save_dng,
             label=str(new.label)[:100],
         )
 
@@ -258,7 +263,10 @@ class CameraService:
                 frames_since_change += 1
                 self._publish(frame)
                 with self._lock:
-                    self._error = None
+                    if self._error is not None:
+                        self._error = None
+                        self._message = self._message_after_error
+                        self._message_after_error = "Camera restarted"
 
                 if capture_due and (is_settled(frame, settings) or frames_since_change >= SETTLE_TIMEOUT_FRAMES):
                     with self._lock:
@@ -284,8 +292,21 @@ class CameraService:
                 time.sleep(1.0)
 
     def _capture(self, settings: Settings, requested_at: datetime, settled: bool) -> None:
-        mode = self.modes[settings.mode_index]
         base = capture_base(self.out_dir, datetime.now(UTC), settings.label)
+        try:
+            self._take_capture(base, settings, requested_at, settled)
+        except Exception as exc:
+            # Record the failure, so that it shows in the list of captures and in the status after the camera
+            # restarts, then let the camera loop restart the camera.
+            error = f"{type(exc).__name__}: {exc}"
+            result = CaptureResult(base, (), 0, settled, datetime.now(UTC), error)
+            with self._lock:
+                self._captures.append(result)
+                self._message_after_error = f"Capture {base.name} failed: {error}"
+            raise
+
+    def _take_capture(self, base: Path, settings: Settings, requested_at: datetime, settled: bool) -> None:
+        mode = self.modes[settings.mode_index]
         base.parent.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
         for i in range(settings.n_frames):

@@ -21,6 +21,7 @@ def test_update_clamps_to_the_camera(service):
     assert len(s.label) == 100
     assert s.save_dng is False  # the simulated camera cannot write DNG
     assert service.update(save_dng=True).save_dng is False
+    assert service.update(save_npy=False).save_npy is True  # otherwise a capture would save no pixels
 
 
 def test_mode_change_rescales_the_roi(service):
@@ -106,3 +107,30 @@ def test_a_second_capture_is_refused_while_busy(service):
     assert service.request_capture()
     wait_idle(service)
     assert len(service.captures()) == 2
+
+
+def test_a_failed_capture_is_recorded(service, monkeypatch):
+    frames_before_failure = 2
+
+    def next_frame(dng_path=None):
+        nonlocal frames_before_failure
+        if service._capturing:
+            if frames_before_failure == 0:
+                raise OSError("No space left on device")
+            frames_before_failure -= 1
+        return original(dng_path)
+
+    original = service.backend.next_frame
+    real_sleep = time.sleep
+    monkeypatch.setattr(service.backend, "next_frame", next_frame)
+    monkeypatch.setattr(time, "sleep", lambda _: None)  # the camera's one second pause before it restarts
+    service.update(n_frames=5)
+    assert service.request_capture()
+    deadline = time.monotonic() + 10
+    while not service.captures() or service.error is not None:
+        assert time.monotonic() < deadline
+        real_sleep(0.01)
+    (result,) = service.captures()
+    assert result.error == "OSError: No space left on device" and result.files == ()
+    assert service.message == f"Capture {result.name} failed: OSError: No space left on device"
+    assert not service.busy

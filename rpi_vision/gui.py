@@ -304,7 +304,7 @@ class MainWindow(QtWidgets.QWidget):
         self.roi_button.setCheckable(True)
         self.roi_button.toggled.connect(self._toggle_select)
         self.full_button = QtWidgets.QPushButton("Full")
-        self.full_button.clicked.connect(lambda: self.service.update(roi=None))
+        self.full_button.clicked.connect(self._clear_roi)
         row1.addWidget(self.roi_button)
         row1.addWidget(self.full_button)
         grid.addLayout(row1)
@@ -378,6 +378,11 @@ class MainWindow(QtWidgets.QWidget):
         if roi is not None:
             self.service.update(roi=roi)
         self.roi_button.setChecked(False)
+        self._update_controls()
+
+    def _clear_roi(self) -> None:
+        self.service.update(roi=None)
+        self._update_controls()
 
     def _open_menu(self) -> None:
         dialog = MenuDialog(self.service, self)
