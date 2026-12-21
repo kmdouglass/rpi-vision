@@ -128,6 +128,9 @@ python -m pytest                      # the GUI tests are skipped without PyQt
 rpi-vision --simulate gui --windowed
 ```
 
+GitHub Actions runs the same checks on every pull request ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)),
+with Python 3.11 and 3.13 and without Nix.
+
 The commit procedure is in [`.claude/skills/commit/SKILL.md`](.claude/skills/commit/SKILL.md), and the conventions for
 contributors, human or agent, in [AGENTS.md](AGENTS.md).
 
