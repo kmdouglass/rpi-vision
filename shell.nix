@@ -4,7 +4,7 @@
 let
 
   # nixpkgs-unstable. To update the pin, replace the commit and set sha256 to the output of
-  # `nix-prefetch-url --unpack <url>`.
+  # `nix-prefetch-url --unpack <url>`. Then set ruff's version in pyproject.toml to this shell's `ruff --version`.
   nixpkgs = fetchTarball {
     url = "https://github.com/NixOS/nixpkgs/archive/619c39f6eac5d1ed6b8f073a9414baf7034b2356.tar.gz";
     sha256 = "1m4bsj927vplp8rd4fgb789cf897frgvcnp8q8w51bsycvjqzbd1";
