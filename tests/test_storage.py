@@ -6,6 +6,16 @@ import numpy as np
 from rpi_vision.backend import Frame, SensorMode
 from rpi_vision.settings import Roi, Settings
 from rpi_vision.storage import capture_base, capture_metadata, crop, slugify, to_jsonable, write_capture
+from rpi_vision.versions import SoftwareVersions
+
+SOFTWARE = SoftwareVersions(
+    "0.1.0",
+    "3.13.5",
+    "2.2.4",
+    "6.12.47+rpt-rpi-2712",
+    "Debian GNU/Linux 13 (trixie)",
+    {"python3-picamera2": "0.3.31-1"},
+)
 
 WHEN = datetime(2026, 12, 16, 9, 30, 5, 123456, tzinfo=UTC)
 MODE = SensorMode((2028, 1520), 12, (0, 0, 4056, 3040), 40.0)
@@ -44,6 +54,7 @@ def test_write_capture_round_trip(tmp_path):
         roi=roi,
         mode=MODE,
         camera_model="imx477",
+        software=SOFTWARE,
         settled=True,
         requested_at=WHEN,
     )
@@ -58,4 +69,6 @@ def test_write_capture_round_trip(tmp_path):
     assert loaded["frame_size"] == [2028, 1520]
     assert [f["exposure_time_us"] for f in loaded["frames"]] == [1000, 1001, 1002]
     assert loaded["white_level_dn"] == 4095
+    assert loaded["software"]["kernel"] == "6.12.47+rpt-rpi-2712"
+    assert loaded["software"]["packages"] == {"python3-picamera2": "0.3.31-1"}
     assert loaded["timestamp_utc"].startswith("2026-12-16T09:30:05")

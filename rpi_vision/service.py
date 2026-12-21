@@ -19,6 +19,7 @@ from typing import Self
 from .backend import Backend, Frame, SensorMode
 from .settings import MAX_FRAMES, Roi, Settings, clamp
 from .storage import capture_base, capture_metadata, crop, dng_path, write_capture
+from .versions import SoftwareVersions, collect
 
 log = logging.getLogger(__name__)
 
@@ -62,8 +63,15 @@ def max_frames(mode: SensorMode) -> int:
 
 
 class CameraService:
-    def __init__(self, backend: Backend, out_dir: Path, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        backend: Backend,
+        out_dir: Path,
+        settings: Settings | None = None,
+        software: SoftwareVersions | None = None,
+    ) -> None:
         self.backend = backend
+        self.software = software if software is not None else collect()
         self.out_dir = Path(out_dir)
         self.modes: list[SensorMode] = backend.sensor_modes()
         if not self.modes:
@@ -323,6 +331,7 @@ class CameraService:
             roi=settings.roi,
             mode=mode,
             camera_model=self.model,
+            software=self.software,
             settled=settled,
             requested_at=requested_at,
         )

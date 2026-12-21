@@ -22,6 +22,7 @@ import numpy as np
 from . import __version__
 from .backend import Frame, SensorMode
 from .settings import Roi, Settings
+from .versions import SoftwareVersions
 
 
 def slugify(label: str) -> str:
@@ -80,6 +81,7 @@ def capture_metadata(
     roi: Roi | None,
     mode: SensorMode,
     camera_model: str,
+    software: SoftwareVersions,
     settled: bool,
     requested_at: datetime,
 ) -> dict[str, Any]:
@@ -93,6 +95,7 @@ def capture_metadata(
         {
             "app": "rpi-vision",
             "app_version": __version__,
+            "software": software.as_dict(),
             "label": settings.label,
             "camera_model": camera_model,
             "requested_at_utc": requested_at,

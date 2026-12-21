@@ -15,12 +15,26 @@ On Raspberry Pi OS (Bookworm or later), with the camera connected and detected (
 sudo apt install -y python3-picamera2 python3-pyqt5               # or python3-pyqt6
 git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
-~/.venvs/rpi-vision/bin/pip install -e ~/src/rpi-vision
+~/.venvs/rpi-vision/bin/pip install --no-deps -e ~/src/rpi-vision  # the app only; see Dependencies
 ~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
 ```
 
-Picamera2 needs the Raspberry Pi's own build of libcamera, which comes with Raspberry Pi OS. Do not install Picamera2
-or PyQt from PyPI on the Pi.
+### Dependencies
+
+On the Pi, every dependency comes from Raspberry Pi OS through apt, and pip installs only the app itself:
+
+- **The camera stack must come from Raspberry Pi.** Picamera2 needs the Raspberry Pi's own build of libcamera, which
+  matches its kernel and comes with Raspberry Pi OS. Do not install Picamera2 or PyQt from PyPI on the Pi.
+- **The OS release is the pin.** Within one Raspberry Pi OS release, apt packages change only for bug and security
+  fixes. `--no-deps` keeps pip from resolving anything: a missing dependency fails at import instead of being fetched
+  from PyPI.
+- **A new dependency** comes from apt if Raspberry Pi OS packages it (add it to the `apt install` line above). If it
+  does not, install it into the venv from a lock file with hashes (`pip install --require-hashes --no-deps -r ...`),
+  and check that its wheel works with apt's numpy. Analysis that the Pi does not need runs on another computer.
+- **Each capture records the software that took it:** the JSON's `software` holds the app, Python, numpy, kernel and
+  OS versions, and the versions of the camera stack's Debian packages. Before a measurement series that must stay
+  comparable, hold the camera packages (`sudo apt-mark hold python3-picamera2 python3-libcamera`) or image the SD
+  card.
 
 To start the app at login on the touch screen, copy [`deploy/rpi-vision.desktop`](deploy/rpi-vision.desktop) to
 `~/.config/autostart/`, and to `~/.local/share/applications/` for a menu entry. If the virtual environment is not at
@@ -35,8 +49,8 @@ Changes reach the Pi through `main`: merge the pull request here, then on the Pi
 git -C ~/src/rpi-vision pull --ff-only
 ```
 
-and restart the app. The install is editable, so it picks up the new code; run `pip install -e ~/src/rpi-vision`
-again only when `pyproject.toml` changed. After installing or upgrading Raspberry Pi OS, run `rpi-vision modes` and an
+and restart the app. The install is editable, so it picks up the new code; run
+`pip install --no-deps -e ~/src/rpi-vision` again only when `pyproject.toml` changed. After installing or upgrading Raspberry Pi OS, run `rpi-vision modes` and an
 exposure series to check that the raw values are still linear and the black level is right: the tests cannot check
 the Picamera2 backend against real hardware.
 
@@ -74,7 +88,7 @@ A capture goes to `<out>/<YYYYMMDD>/<YYYYMMDD>_<HHMMSS>_<ms>[_<label>]` (UTC), a
 | --- | --- |
 | `.npy` | `uint16` array of shape `(frames, height, width)`: the raw Bayer mosaic of the ROI (or the whole frame) in native 12-bit DN, black level **not** subtracted. Offsets are even, so the Bayer order is that of the full frame. |
 | `_000.dng`, ... | Optional, one per frame: the whole frame (never cropped), written by Picamera2, for raw converters. |
-| `.json` | Camera model, sensor mode and binning, ROI, Bayer order, bit depth, white level, black levels (R, Gr, Gb, B in DN), requested and actual exposure (µs) and analog gain, whether they had settled, the UTC time of each frame, and each frame's full libcamera metadata (sensor timestamp, temperature, frame duration, ...). |
+| `.json` | Camera model, sensor mode and binning, ROI, Bayer order, bit depth, white level, black levels (R, Gr, Gb, B in DN), requested and actual exposure (µs) and analog gain, whether they had settled, the UTC time of each frame, each frame's full libcamera metadata (sensor timestamp, temperature, frame duration, ...), and the versions of the software that took it. |
 
 To get the green channels in Python:
 
