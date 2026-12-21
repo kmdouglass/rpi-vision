@@ -1,0 +1,108 @@
+import json
+import time
+from datetime import UTC, datetime
+
+import numpy as np
+import pytest
+from conftest import wait_idle
+
+from rpi_vision.backend import Frame
+from rpi_vision.service import CameraService, is_settled, max_frames
+from rpi_vision.settings import Roi, Settings
+from rpi_vision.simulated import SimulatedBackend
+
+
+def test_update_clamps_to_the_camera(service):
+    s = service.update(exposure_us=1.0, gain=100.0, n_frames=10_000, mode_index=7, label="x" * 300)
+    assert s.exposure_us == 31.0
+    assert s.gain == 22.26
+    assert s.mode_index == 1
+    assert s.n_frames == max_frames(service.modes[1])
+    assert len(s.label) == 100
+    assert s.save_dng is False  # the simulated camera cannot write DNG
+    assert service.update(save_dng=True).save_dng is False
+
+
+def test_mode_change_rescales_the_roi(service):
+    service.update(roi=Roi(100, 200, 300, 400))
+    s = service.update(mode_index=1)
+    assert s.roi == Roi(200, 400, 600, 800)
+
+
+def test_capture_writes_cropped_stack_and_metadata(service):
+    service.update(exposure_us=5_000, gain=2.0, n_frames=3, roi=Roi(500, 300, 200, 100), label="Ph3 test")
+    service.request_capture()
+    wait_idle(service)
+    (result,) = service.captures()
+    assert result.error is None and result.n_frames == 3 and result.settled
+    assert "ph3_test" in result.name
+    npy = next(p for p in result.files if p.suffix == ".npy")
+    stack = np.load(npy)
+    assert stack.shape == (3, 100, 200) and stack.dtype == np.uint16
+    meta = json.loads(next(p for p in result.files if p.suffix == ".json").read_text())
+    assert meta["requested_exposure_time_us"] == 5000
+    assert all(f["exposure_time_us"] == 5000 and f["analogue_gain"] == 2.0 for f in meta["frames"])
+    assert meta["roi"] == [500, 300, 200, 100]
+    assert meta["camera_model"] == "simulated-imx477"
+    assert meta["black_level_dn"] == [256.0] * 4
+    assert service.message.startswith("Saved")
+
+
+def test_signal_is_linear_in_exposure(service):
+    """The simulated camera, and the capture path, keep raw values proportional to exposure above black."""
+    means = []
+    for exposure in (2_000, 4_000):
+        service.update(exposure_us=exposure, roi=Roi(900, 700, 200, 100))
+        service.request_capture()
+        wait_idle(service)
+        npy = next(p for p in service.captures()[0].files if p.suffix == ".npy")
+        means.append(np.load(npy).astype(float).mean() - 256)
+    assert means[1] / means[0] == pytest.approx(2.0, rel=0.05)
+
+
+def test_is_settled():
+    frame = Frame(np.zeros((2, 2), np.uint16), "RGGB", 12, (0,) * 4, {}, datetime.now(UTC), 1)
+    s = Settings(exposure_us=10_000, gain=2.0)
+    assert is_settled(frame, s)  # no metadata: nothing to compare
+    frame.metadata.update(ExposureTime=9_990, AnalogueGain=2.0)
+    assert is_settled(frame, s)
+    frame.metadata.update(ExposureTime=5_000)
+    assert not is_settled(frame, s)
+
+
+class FlakyBackend(SimulatedBackend):
+    """Fails once on its third frame."""
+
+    def __init__(self):
+        super().__init__(seed=0, frame_rate_limit=False)
+        self.calls = 0
+
+    def next_frame(self, dng_path=None):
+        self.calls += 1
+        if self.calls == 3:
+            raise OSError("cable unplugged")
+        return super().next_frame(dng_path)
+
+
+def test_service_recovers_from_camera_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    svc = CameraService(FlakyBackend(), tmp_path)
+    with svc:
+        deadline = time.monotonic() + 10
+        while svc.backend.calls < 6:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        frame = svc.latest_frame()
+        assert frame is not None
+    assert svc.error is None
+
+
+def test_a_second_capture_is_refused_while_busy(service):
+    service.update(n_frames=5)
+    assert service.request_capture()
+    assert not service.request_capture()
+    wait_idle(service)
+    assert len(service.captures()) == 1
+    assert service.request_capture()
+    wait_idle(service)
+    assert len(service.captures()) == 2

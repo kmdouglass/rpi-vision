@@ -17,6 +17,13 @@ The documentation lives in this repository: [README.md](README.md) for users, th
 design notes. Do not link to private repositories or wikis, since readers of this repository cannot open them. When
 your work changes something the documentation describes, update it in the same pull request.
 
+## Development environment
+
+Develop and test in the Nix shell defined in [`shell.nix`](shell.nix) (`nix-shell`, or direnv through
+[`.envrc`](.envrc)), which provides PyQt6 and Pillow so that the GUI and web tests run too. Everything runs on the
+simulated camera (`--simulate`). The Picamera2 backend can only be checked on the Raspberry Pi, which runs Raspberry
+Pi OS's own Python packages, not the Nix shell. See [README.md](README.md) for both.
+
 ## Spelling
 
 Use American English spelling everywhere: code, identifiers, comments, documentation, commit messages, pull requests

@@ -1,15 +1,121 @@
 # rpi-vision
 
-Raw camera capture for lab optical measurements on a Raspberry Pi. It shows a live, linear preview of the sensor's
-raw pixels on a touch screen and in a web browser, gives manual control of exposure, gain and a region of interest,
-and saves raw 12-bit frames with a JSON file of their metadata. Its first use is imaging the back focal plane of a
-microscope objective.
+Raw camera capture for lab optical measurements on a Raspberry Pi. It shows a live, linear preview of the sensor's raw
+green pixels on a touch screen and in a web browser, gives manual control of exposure, gain and a region of interest
+(ROI), and saves raw 12-bit frames with a JSON file of their metadata. Its first use is imaging the back focal plane
+of a microscope objective. The design and its reasons are in [docs/design.md](docs/design.md).
 
-Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX477) and the official 7" Touch Display.
-Any camera that libcamera supports should work, and a Raspberry Pi 4 too.
+Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX477) and the official 7" Touch Display
+(800x480). Any camera that libcamera supports should work, and a Raspberry Pi 4 too.
 
-The app is being moved here from another repository. Installation, use and development instructions will follow
-with it.
+## Install on the Raspberry Pi
+
+On Raspberry Pi OS (Bookworm or later), with the camera connected and detected (`rpicam-hello --list-cameras`):
+
+```sh
+sudo apt install -y python3-picamera2 python3-pyqt5 python3-pil   # or python3-pyqt6
+git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
+python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
+~/.venvs/rpi-vision/bin/pip install -e ~/src/rpi-vision
+~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
+```
+
+Picamera2 needs the Raspberry Pi's own build of libcamera, which comes with Raspberry Pi OS. Do not install Picamera2
+or PyQt from PyPI on the Pi.
+
+To start the app at login on the touch screen, copy [`deploy/rpi-vision.desktop`](deploy/rpi-vision.desktop) to
+`~/.config/autostart/`, and to `~/.local/share/applications/` for a menu entry. If the virtual environment is not at
+`~/.venvs/rpi-vision`, edit the path in the file. If the display is mounted upside down, rotate it in
+*Screen Configuration*.
+
+### Update
+
+Changes reach the Pi through `main`: merge the pull request here, then on the Pi:
+
+```sh
+git -C ~/src/rpi-vision pull --ff-only
+```
+
+and restart the app. The install is editable, so it picks up the new code; run `pip install -e ~/src/rpi-vision`
+again only when `pyproject.toml` changed. After installing or upgrading Raspberry Pi OS, run `rpi-vision modes` and an
+exposure series to check that the raw values are still linear and the black level is right: the tests cannot check
+the Picamera2 backend against real hardware.
+
+## Use
+
+```sh
+rpi-vision gui                     # full screen on the touch display
+rpi-vision gui --web 8080          # and the web interface at http://<pi>.local:8080/
+rpi-vision web --port 8080         # web interface only
+rpi-vision --simulate gui --windowed   # on a computer without a camera
+```
+
+Common options go before the command: `--out DIR` (default `~/rpi-vision-captures`), `--label TEXT`, `--exposure-ms`, `--gain`.
+Keyboard: Space captures, Esc quits.
+
+**Touch screen.** The preview takes 640x480 on the left, with the actual exposure and gain and the statistics of the
+green pixels in the ROI (maximum, mean, black level, headroom in stops before saturation, saturated fraction) at the
+top, and a log-scaled histogram at the bottom right (the last bin, red, is saturation). On the right:
+
+- **Exposure, Gain:** − and + step by a third of a stop on the photographic scale (10, 12.5, 16, 20 ms, ...); hold to
+  repeat. Exposure and gain are always manual.
+- **Frames:** how many consecutive frames one capture saves (1, 2, 3, 5, 10, 20, 50, 100; capped at 512 MiB of raw data, so 21 full-resolution frames). A new capture is refused until the last one is saved.
+- **ROI** then drag across the preview to set the region that is saved and measured; **Full** clears it. **Zoom** shows
+  only the ROI. **Auto** scales the display to the brightest pixel instead of the white level (display only).
+- **Menu:** sensor mode (2x2 binned 2028x1520 at up to 40 fps, or full 4056x3040 at 10 fps), which files to save, the
+  label, and *Quit app*.
+- **Capture:** waits until a frame shows the requested exposure and gain (at most 15 frames), then saves.
+
+**Web.** The same controls in a browser, plus typed values, a live MJPEG preview (10 fps) and downloads of this
+session's captures. It has **no authentication**: use it only on a network you trust, or bind it to localhost
+(`--web 127.0.0.1:8080`) and use an SSH tunnel.
+
+## Files
+
+A capture goes to `<out>/<YYYYMMDD>/<YYYYMMDD>_<HHMMSS>_<ms>[_<label>]` (UTC), as:
+
+| File | Content |
+| --- | --- |
+| `.npy` | `uint16` array of shape `(frames, height, width)`: the raw Bayer mosaic of the ROI (or the whole frame) in native 12-bit DN, black level **not** subtracted. Offsets are even, so the Bayer order is that of the full frame. |
+| `_000.dng`, ... | Optional, one per frame: the whole frame (never cropped), written by Picamera2, for raw converters. |
+| `.json` | Camera model, sensor mode and binning, ROI, Bayer order, bit depth, white level, black levels (R, Gr, Gb, B in DN), requested and actual exposure (µs) and analog gain, whether they had settled, the UTC time of each frame, and each frame's full libcamera metadata (sensor timestamp, temperature, frame duration, ...). |
+
+To get the green channels in Python:
+
+```python
+import json, numpy as np
+
+stack = np.load("capture.npy").astype(np.float32)
+meta = json.load(open("capture.json"))
+black = (meta["black_level_dn"][1] + meta["black_level_dn"][2]) / 2
+g = stack[:, 0::2, 1::2] if meta["bayer_order"] in ("RGGB", "BGGR") else stack[:, 0::2, 0::2]
+g = g - black  # one of the two green planes; the other is stack[:, 1::2, 0::2] (or [:, 1::2, 1::2])
+```
+
+On a Raspberry Pi 5, Picamera2 delivers unpacked raw samples left-aligned in 16 bits; the app shifts them back to
+native DN, and converts `SensorBlackLevels` (given on a 16-bit scale) the same way, so files from a Pi 4 and a Pi 5 agree.
+
+## Develop and test
+
+The tests and the simulated camera run on any computer. With Nix, `nix-shell` (or direnv, through
+[`.envrc`](.envrc)) provides Python, PyQt6, Pillow, pytest and ruff, and installs the app in editable mode into
+`.venv`. Without Nix, use a virtual environment:
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e '.[gui,web,test]'
+```
+
+Then:
+
+```sh
+ruff format . && ruff check .
+python -m pytest                      # GUI and web tests are skipped without PyQt or Pillow
+rpi-vision --simulate gui --windowed --web 8080
+```
+
+The commit procedure is in [`.claude/skills/commit/SKILL.md`](.claude/skills/commit/SKILL.md), and the conventions for
+contributors, human or agent, in [AGENTS.md](AGENTS.md).
 
 ## License
 
