@@ -147,7 +147,6 @@ class PicameraBackend:
 
     def start(self, mode: SensorMode, exposure_us: float, gain: float) -> None:
         self._mode = mode
-        self._interrupt.clear()
         # Picamera2 turns a request for unpacked raw into 16-bit, left-aligned samples on a Pi 5.
         unpacked = self._unpacked.get((mode.size, mode.bit_depth), f"SRGGB{mode.bit_depth}")
         config = self._picam2.create_video_configuration(

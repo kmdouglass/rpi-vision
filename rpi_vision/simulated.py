@@ -59,7 +59,6 @@ class SimulatedBackend:
         self._rate = bfp_rate_image(mode)
         self._exposure_us, self._gain = exposure_us, gain
         self._next_controls = None
-        self._interrupt.clear()
 
     def stop(self) -> None:
         self._mode = None

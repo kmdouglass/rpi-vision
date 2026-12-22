@@ -329,15 +329,13 @@ class CameraService:
             new = self._validated(old, old.with_changes(**changes), rescale_roi="roi" not in changes)
             if changes.get("roi") is not None and new.roi is None:
                 raise InvalidSettings(f"the ROI must be at least {Roi.MIN_SIZE} pixels wide and high within the frame")
-            if new.mode_index != old.mode_index:
+            mode_changed = new.mode_index != old.mode_index
+            controls_changed = (new.exposure_us, new.gain) != (old.exposure_us, old.gain)
+            if mode_changed:
                 self._mode_dirty = True
-            if (new.exposure_us, new.gain) != (old.exposure_us, old.gain):
+            if controls_changed:
                 self._controls_dirty = True
-            if (
-                (self._mode_dirty or self._controls_dirty)
-                and old.exposure_us >= INTERRUPT_EXPOSURE_US
-                and not self._capturing
-            ):
+            if (mode_changed or controls_changed) and old.exposure_us >= INTERRUPT_EXPOSURE_US and not self._capturing:
                 # Do not wait for the end of a long exposure with the old settings. A capture in progress keeps its
                 # settings and is not interrupted.
                 self.backend.interrupt()
@@ -594,9 +592,11 @@ class CameraService:
             result = CaptureResult(capture_id, base, (), 0, settled, requested_at, datetime.now(UTC), error)
             with self._lock:
                 self._captures.append(result)
-                self._message_after_error = f"Capture {base.name} failed: {error}"
                 if isinstance(exc, FrameInterrupted):
+                    # Only `stop` interrupts a capture, and no camera error follows to show the status after.
                     self._message = f"Capture {base.name} interrupted"
+                else:
+                    self._message_after_error = f"Capture {base.name} failed: {error}"
                 self._emit("capture", result)
             raise
 
@@ -606,11 +606,21 @@ class CameraService:
         mode = self.modes[settings.mode_index]
         base.parent.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
-        for i in range(settings.n_frames):
+        restarts = 0
+        while len(frames) < settings.n_frames:
+            i = len(frames)
             path = dng_path(base, i) if settings.save_dng else None
             try:
                 frame = self.backend.next_frame(dng_path=path)
             except FrameInterrupted:
+                if self._running and restarts < 3:
+                    # An interruption left over from a change of settings made before the capture started (changes
+                    # during a capture do not interrupt it): restart the camera with the capture's settings, and take
+                    # the frame again.
+                    restarts += 1
+                    self.backend.stop()
+                    self.backend.start(mode, settings.exposure_us, settings.gain)
+                    continue
                 if not frames:
                     raise
                 break  # stopping: save the frames taken so far

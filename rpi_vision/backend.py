@@ -153,5 +153,6 @@ class Backend(Protocol):
 
     def interrupt(self) -> None:
         """Make the `next_frame` that is waiting, or else the next call, raise `FrameInterrupted`. Returns at once.
-        `start` clears an interruption that no frame has taken up."""
+        An interruption lasts until a `next_frame` takes it up, across `stop` and `start`, so that one that arrives
+        while the camera restarts is not lost."""
         ...
