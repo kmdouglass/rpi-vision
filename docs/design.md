@@ -40,8 +40,9 @@ statistics use the two green channels of the Bayer mosaic.
 ```
 
 - **One process owns the camera.** libcamera lets only one process open it, so every front end goes through one
-  `CameraService` in the same process. The touch screen GUI is the only front end for now. A way to work with the
-  camera from another computer is still to be designed, and would be a second front end on the same service.
+  `CameraService` in the same process. The touch screen GUI is the only front end for now. An HTTP API for the
+  microscope PC, on a direct Ethernet link, is planned as a second front end on the same service
+  ([http-api.md](http-api.md), over the link in [pc-link.md](pc-link.md)).
 - **The preview is made from the raw stream,** not the image signal processor's output: the green pixels of the Bayer
   mosaic, scaled linearly from the black level to the white level (or to the brightest pixel, with *Auto*). Saturated
   pixels are red. What the preview shows is what gets saved.

@@ -1,0 +1,229 @@
+# HTTP API
+
+The app on the Pi serves an HTTP API, so that a program on another machine can control the camera and take raw
+frames. It is the second front end on the same `CameraService` as the touch screen (see [design.md](design.md)),
+reached over the direct Ethernet link described in [pc-link.md](pc-link.md).
+
+> **Status:** a design, not yet implemented. Version 1 is what this page describes.
+
+## Goals
+
+- **Programs first.** The main client is Python software on the microscope PC. JSON carries state and settings; raw
+  frames come as `.npy`, which `numpy.load` reads with their shape and type. A browser page is a later addition.
+- **Data where it is needed.** A client can take frames over the link and save them itself, or ask the Pi to save a
+  capture to its SD card and download the files later, or both. The Pi does not always have the PC attached, and the
+  PC does not always have the touch screen, so neither path depends on the other.
+- **One camera, several front ends.** Settings changed over the API show on the touch screen at once, and the
+  reverse. A client can lock the touch screen while a script runs.
+- **No new dependencies.** The server uses the standard library (`http.server`), so the Pi keeps working offline with
+  its apt packages.
+
+Out of scope for version 1: sequence acquisition (streaming every frame to the client), Micro-Manager integration,
+and authentication.
+
+## Running it
+
+| Command | What runs |
+|---|---|
+| `rpi-vision gui` | The touch screen only, as now. |
+| `rpi-vision gui --http` | The touch screen and the API. |
+| `rpi-vision serve` | The API only, without a display. |
+
+The server listens on port 8080 (`--http-port` changes it).
+
+## Safety on the link
+
+There is no authentication. That is acceptable because the link connects the Pi and the PC and nothing else, and the
+server enforces it:
+
+- **It answers only on the link.** The server accepts a connection only if it arrived at a link-local address
+  (`169.254.0.0/16`) or at the loopback address, and closes any other at once. This holds even if the Pi also has
+  Wi-Fi or is plugged into a network with DHCP, and it keeps working when the link-local address appears late or
+  changes, which binding to one address would not.
+- **It refuses unknown host names.** A request whose `Host` header is not `<hostname>.local`, `<hostname>`,
+  `localhost` or an IP address of the link gets `421 Misdirected Request`. This stops DNS rebinding, by which a web
+  page open in the PC's browser could otherwise reach the Pi under a name of its own.
+- **Requests that change something need a JSON body or no body,** never a form, so a web page cannot send them with a
+  plain HTML form.
+
+## Conventions
+
+- Every path starts with `/api/v1`. A change that breaks clients gets `/api/v2`.
+- Request and response bodies are JSON (`application/json`), except frames and files.
+- Times are in microseconds (`exposure_us`), as in libcamera. Timestamps are ISO 8601 in UTC.
+- Pixel values are native digital numbers (0 to 4095 for the IMX477's 12 bits), with the black level **not**
+  subtracted, exactly as in the `.npy` files the app saves. The black level is in the metadata.
+- Errors return a status code and `{"error": "<what went wrong>"}`:
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | The body is not valid JSON, or a field has the wrong type or an unknown name. |
+| `404 Not Found` | No such path, capture or file. |
+| `409 Conflict` | A capture is already running, or the lock is held by another client. |
+| `421 Misdirected Request` | The `Host` header names an unknown host. |
+| `423 Locked` | Another client holds the lock and the request does not carry its token. |
+| `504 Gateway Timeout` | No frame with the current settings arrived in time. |
+
+## Endpoints
+
+### `GET /api/v1/camera`
+
+What the camera is and can do. It does not change while the app runs.
+
+```json
+{
+  "model": "imx477",
+  "modes": [
+    {"index": 0, "width": 2028, "height": 1520, "bit_depth": 12, "max_fps": 40.0, "max_frames": 87},
+    {"index": 1, "width": 4056, "height": 3040, "bit_depth": 12, "max_fps": 10.0, "max_frames": 21}
+  ],
+  "exposure_limits_us": [31, 667000000],
+  "gain_limits": [1.0, 22.26],
+  "supports_dng": true,
+  "software": {"app": "0.1.0", "python": "3.13.5", "packages": {"python3-picamera2": "0.3.31-1"}}
+}
+```
+
+### `GET /api/v1/state`
+
+Everything a client needs to show the camera's state, in one request.
+
+```json
+{
+  "settings": {"exposure_us": 10000.0, "gain": 1.0, "mode_index": 0, "roi": null, "n_frames": 1,
+               "save_npy": true, "save_dng": false, "label": ""},
+  "busy": false,
+  "message": "Ready",
+  "error": null,
+  "latest_sequence": 1234,
+  "lock": {"held": true, "client": "microscope-pc", "expires_in_s": 24.0}
+}
+```
+
+### `GET /api/v1/settings` and `PATCH /api/v1/settings`
+
+`GET` returns the settings. `PATCH` changes the fields it names and leaves the others:
+
+```json
+{"exposure_us": 50000, "gain": 2.0, "roi": [512, 384, 1024, 768]}
+```
+
+The response is the settings now in force, after the same checks the touch screen's changes go through: values are
+clamped to the camera's limits, the ROI (`[x, y, width, height]` in the mode's pixels, or `null` for the full
+frame) is aligned to even pixels so it keeps the Bayer order, and `save_npy` stays on unless `save_dng` is on. A
+client compares the response with what it asked for to see what was clamped. An unknown field or a wrong type is a
+`400`, and nothing is changed.
+
+### `POST /api/v1/snap`
+
+Waits for the next frame taken entirely with the current settings, then returns it. This is how a client takes an
+image after changing a setting: a frame that started before the change is never returned.
+
+- Query: `timeout` in seconds, default 5 plus three exposure times.
+- Response: `application/x-npy`, a 2D `uint16` array of the frame, cropped to the ROI, and its metadata as compact
+  JSON in the `X-Rpi-Vision-Metadata` header.
+
+```json
+{"sequence": 1240, "timestamp": "2026-12-22T10:15:03.120Z", "mode_index": 0, "roi": [512, 384, 1024, 768],
+ "exposure_us": 50000, "gain": 2.0, "bit_depth": 12, "black_levels": [256.0, 256.0, 256.0, 256.0],
+ "bayer_order": "RGGB", "sensor_temperature_c": 41.0}
+```
+
+The metadata goes in a header because the `.npy` header cannot hold extra fields, and a header keeps the body
+loadable as it is:
+
+```python
+import io, json, numpy as np, requests
+
+r = requests.post("http://raspberrypi.local:8080/api/v1/snap")
+r.raise_for_status()
+frame = np.load(io.BytesIO(r.content))
+meta = json.loads(r.headers["X-Rpi-Vision-Metadata"])
+```
+
+A snap does not save anything on the Pi.
+
+### `GET /api/v1/frames/latest`
+
+The newest frame, without waiting. It may predate a recent change of settings.
+
+- Query: `format=npy` (default, as for `snap`) or `format=jpeg` (a demosaiced, gamma-corrected preview, for viewing
+  only).
+
+### `POST /api/v1/captures` and `GET /api/v1/captures`
+
+`POST` starts a capture on the Pi, exactly like the touch screen's capture button: a burst of `n_frames` saved to the
+SD card in the formats the settings choose, with the JSON metadata file. It returns `202 Accepted` at once, or `409`
+if a capture is still running or being written. The `capture` event (below) says when it is done.
+
+`GET` lists the captures since the app started, newest first:
+
+```json
+[
+  {"name": "20261222/101503_bfp", "requested_at": "2026-12-22T10:15:03Z", "error": null,
+   "files": ["/api/v1/files/20261222/101503_bfp.npy", "/api/v1/files/20261222/101503_bfp.json"]}
+]
+```
+
+### `GET /api/v1/files/<YYYYMMDD>/<file name>`
+
+Downloads a file from the capture folder. Only files in a date folder of the capture folder can be named; any other
+path is a `404`. Captures from earlier sessions are there too, if their names are known.
+
+### `GET /api/v1/stream.mjpg`
+
+The live view as an MJPEG stream, for a browser or a viewer. Frames are previews, not data.
+
+### `GET /api/v1/events`
+
+A [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream, so that clients learn
+of changes without polling. Each event carries JSON:
+
+| Event | Sent when | Data |
+|---|---|---|
+| `settings` | The settings change, from any front end. | The settings now in force. |
+| `capture` | A capture finishes or fails. | The entry from `GET /captures`. |
+| `lock` | The lock is taken, renewed by another client, released or expires. | The `lock` object from `/state`. |
+| `error` | The camera reports an error. | `{"error": "..."}` |
+
+### The lock: `POST`, `DELETE /api/v1/lock`
+
+A client takes the lock so that a script runs without the touch screen or another client changing the settings.
+
+- `POST /api/v1/lock` with `{"client": "microscope-pc"}` takes it and returns `{"token": "<random>",
+  "expires_in_s": 30}`. Posting again with the token in an `X-Lock-Token` header renews it. If another client holds
+  it, the answer is `409`.
+- While the lock is held, a request that changes something (`PATCH /settings`, `POST /snap`, `POST /captures`) must
+  carry the token in `X-Lock-Token`, or it gets `423 Locked`. Reading state, frames, files, the stream and events
+  needs no token.
+- The touch screen shows that the camera is controlled by `<client>` and disables its controls, but keeps the live
+  view.
+- `DELETE /api/v1/lock` with the token releases it.
+- **The lock expires** 30 s after it was last taken or renewed, so that a script that crashes does not leave the
+  touch screen locked. A client renews it while it works, for example every 10 s.
+
+Without the lock, the front ends take turns: the last change wins, and every front end sees it.
+
+## A client in a few lines
+
+```python
+import io, json, numpy as np, requests
+
+PI = "http://raspberrypi.local:8080/api/v1"
+s = requests.Session()
+
+token = s.post(f"{PI}/lock", json={"client": "exposure-series"}).json()["token"]
+s.headers["X-Lock-Token"] = token
+try:
+    for exposure_us in (1_000, 2_000, 4_000, 8_000):
+        applied = s.patch(f"{PI}/settings", json={"exposure_us": exposure_us}).json()
+        r = s.post(f"{PI}/snap")
+        r.raise_for_status()
+        frame = np.load(io.BytesIO(r.content))
+        meta = json.loads(r.headers["X-Rpi-Vision-Metadata"])
+        np.save(f"exposure_{applied['exposure_us']:.0f}us.npy", frame)
+finally:
+    s.delete(f"{PI}/lock")
+```
+
+A series this short does not need to renew the lock; a longer one renews it between frames.
