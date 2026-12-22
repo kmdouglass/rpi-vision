@@ -9,11 +9,34 @@ Hardware: a Raspberry Pi 5 with the Raspberry Pi High Quality Camera (Sony IMX47
 
 ## Install on the Raspberry Pi
 
-On Raspberry Pi OS Trixie (Debian 13), with the camera connected and detected (`rpicam-hello --list-cameras`):
+On Raspberry Pi OS Trixie (Debian 13), with the camera connected and detected (`rpicam-hello --list-cameras`).
+
+The Pi clones over SSH with a read-only deploy key, so that it pulls without a GitHub account. Make the key on the
+Pi once, and add its public half under the repository's *Settings → Deploy keys*, with write access off. SSH offers
+only keys with default names (such as `id_ed25519`) on its own, so `~/.ssh/config` names this one:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -N "" -C "rpi-vision deploy key"
+cat ~/.ssh/github_deploy.pub                  # paste into Settings → Deploy keys
+cat >> ~/.ssh/config <<'END'
+Host github.com
+    IdentityFile ~/.ssh/github_deploy
+    IdentitiesOnly yes
+END
+chmod 600 ~/.ssh/config ~/.ssh/github_deploy
+ssh -T git@github.com                         # "Hi kmdouglass/rpi-vision! You've successfully authenticated, ..."
+```
+
+A deploy key opens one repository only. If the Pi clones other repositories from GitHub over SSH, give this key its
+own host alias instead (`Host github-rpi-vision`, with `HostName github.com`) and clone from
+`git@github-rpi-vision:kmdouglass/rpi-vision.git`. The repository is public, so cloning from
+`https://github.com/kmdouglass/rpi-vision.git` works without a key too.
+
+Then install the app:
 
 ```sh
 sudo apt install -y python3-picamera2 python3-pyqt6 python3-setuptools python3-wheel
-git clone https://github.com/kmdouglass/rpi-vision.git ~/src/rpi-vision
+git clone git@github.com:kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
 ~/.venvs/rpi-vision/bin/pip install --no-deps --no-build-isolation -e ~/src/rpi-vision   # see Dependencies
 ~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
