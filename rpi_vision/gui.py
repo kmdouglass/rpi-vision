@@ -2,6 +2,9 @@
 
 Left: a live preview of the raw green channel (640x480), on which a finger drags out the ROI. Right: large buttons for
 exposure, gain, the number of frames, the ROI and the view, a menu, and the capture button. Works with PyQt6 or PyQt5.
+
+Other front ends (the HTTP API) can change the settings too; the controls follow. While a client of the API controls
+the camera, the controls that change settings or capture are disabled, and the live view keeps running.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ except ImportError:  # PyQt6 is preferred (python3-pyqt6 on Raspberry Pi OS Trix
     from PyQt5 import QtCore, QtGui, QtWidgets  # type: ignore[no-redef]
 
 from . import preview
-from .service import CameraService
+from .service import CameraService, ControlLocked
 from .settings import Roi, format_exposure, step_exposure, step_gain
 
 Qt = QtCore.Qt
@@ -240,6 +243,8 @@ class MenuDialog(QtWidgets.QDialog):
         label_row.addWidget(self.label, 1)
         layout.addLayout(label_row)
 
+        self._shown = self._values()
+
         info_label = QtWidgets.QLabel(f"Saving to {service.out_dir}")
         info_label.setObjectName("status")
         info_label.setWordWrap(True)
@@ -256,20 +261,36 @@ class MenuDialog(QtWidgets.QDialog):
         buttons.addWidget(done)
         layout.addLayout(buttons)
 
+        control = service.control_state()
+        if control.held:
+            # Another front end controls the camera: show the settings, but only quitting is possible.
+            for widget in (*self.mode_buttons, self.save_npy, self.save_dng, self.label):
+                widget.setEnabled(False)
+            locked = QtWidgets.QLabel(f"Controlled by {control.client}: settings cannot be changed here")
+            locked.setObjectName("status")
+            layout.insertWidget(layout.count() - 1, locked)
+
     def _quit(self) -> None:
         self.reject()
         self.quit_requested.emit()
 
+    def _values(self) -> dict[str, object]:
+        mode_index = next((i for i, b in enumerate(self.mode_buttons) if b.isChecked()), None)
+        return {
+            "mode_index": mode_index,
+            "save_npy": self.save_npy.isChecked(),
+            "save_dng": self.save_dng.isChecked(),
+            "label": self.label.text().strip(),
+        }
+
     def accept(self) -> None:
-        mode_index = next(
-            (i for i, b in enumerate(self.mode_buttons) if b.isChecked()), self.service.settings.mode_index
-        )
-        self.service.update(
-            mode_index=mode_index,
-            save_npy=self.save_npy.isChecked(),
-            save_dng=self.save_dng.isChecked(),
-            label=self.label.text().strip(),
-        )
+        # Only what the user changed here: another front end may have changed the rest while the menu was open.
+        changes = {k: v for k, v in self._values().items() if v != self._shown[k] and v is not None}
+        if changes:
+            try:
+                self.service.update(**changes)
+            except ControlLocked:
+                pass  # control was taken while the menu was open
         super().accept()
 
 
@@ -280,6 +301,8 @@ class MainWindow(QtWidgets.QWidget):
         self.setWindowTitle("rpi-vision")
         self.setStyleSheet(STYLE)
         self._last_sequence = -1
+        self._shown_settings = None
+        self._controlled_by: str | None = None
 
         self.preview = PreviewWidget()
         self.preview.roi_selected.connect(self._roi_selected)
@@ -330,7 +353,7 @@ class MainWindow(QtWidgets.QWidget):
         grid.addWidget(self.status)
         self.capture_button = QtWidgets.QPushButton("Capture")
         self.capture_button.setObjectName("capture")
-        self.capture_button.clicked.connect(self.service.request_capture)
+        self.capture_button.clicked.connect(self._capture)
         grid.addWidget(self.capture_button)
 
         layout = QtWidgets.QHBoxLayout(self)
@@ -346,17 +369,28 @@ class MainWindow(QtWidgets.QWidget):
 
     # Controls
 
+    def _update(self, **changes: object) -> None:
+        """Change settings, unless another front end has just taken control (the controls are disabled at the next
+        refresh)."""
+        try:
+            self.service.update(**changes)
+        except ControlLocked:
+            pass
+        self._update_controls()
+
+    def _capture(self) -> None:
+        try:
+            self.service.request_capture()  # ignored while busy
+        except ControlLocked:
+            pass
+
     def _step_exposure(self, sign: int) -> None:
         s = self.service.settings
-        value = step_exposure(s.exposure_us, sign, self.service.exposure_limits)
-        self.service.update(exposure_us=value)
-        self._update_controls()
+        self._update(exposure_us=step_exposure(s.exposure_us, sign, self.service.exposure_limits))
 
     def _step_gain(self, sign: int) -> None:
         s = self.service.settings
-        value = step_gain(s.gain, sign, self.service.gain_limits)
-        self.service.update(gain=value)
-        self._update_controls()
+        self._update(gain=step_gain(s.gain, sign, self.service.gain_limits))
 
     def _step_frames(self, sign: int) -> None:
         n = self.service.settings.n_frames
@@ -365,8 +399,7 @@ class MainWindow(QtWidgets.QWidget):
             n = next((v for v in steps if v > n), n + 10)
         else:
             n = next((v for v in reversed(steps) if v < n), 1)
-        self.service.update(n_frames=n)
-        self._update_controls()
+        self._update(n_frames=n)
 
     def _toggle_select(self, on: bool) -> None:
         self.preview.select_mode = on
@@ -382,13 +415,15 @@ class MainWindow(QtWidgets.QWidget):
             if (shown_w, shown_h) != (w, h):
                 fx, fy = w / shown_w, h / shown_h
                 roi = Roi(round(roi.x * fx), round(roi.y * fy), round(roi.width * fx), round(roi.height * fy))
-            self.service.update(roi=roi)
+            try:
+                self.service.update(roi=roi)
+            except (ControlLocked, ValueError):
+                pass  # control was taken, or the scaled ROI became too small
         self.roi_button.setChecked(False)
         self._update_controls()
 
     def _clear_roi(self) -> None:
-        self.service.update(roi=None)
-        self._update_controls()
+        self._update(roi=None)
 
     def _open_menu(self) -> None:
         dialog = MenuDialog(self.service, self)
@@ -402,6 +437,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _update_controls(self) -> None:
         s = self.service.settings
+        self._shown_settings = s
         self.exposure.set_text(format_exposure(s.exposure_us))
         self.gain.set_text(f"{s.gain:.2f}x")
         self.frames.set_text(str(s.n_frames))
@@ -411,13 +447,33 @@ class MainWindow(QtWidgets.QWidget):
 
     # Refresh
 
+    def _show_control(self, client: str | None) -> None:
+        """Disable the controls that change settings or capture while `client` controls the camera."""
+        self._controlled_by = client
+        locked = client is not None
+        if locked:
+            self.roi_button.setChecked(False)
+        for widget in (self.exposure, self.gain, self.frames, self.roi_button, self.full_button):
+            widget.setEnabled(not locked)
+
     def refresh(self) -> None:
+        control = self.service.control_state()
+        if control.client != self._controlled_by:
+            self._show_control(control.client)
+        if self.service.settings != self._shown_settings:
+            self._update_controls()  # changed by another front end
         frame = self.service.latest_frame()
         busy = self.service.busy
-        self.capture_button.setEnabled(not busy)
+        self.capture_button.setEnabled(not busy and not control.held)
         self.capture_button.setText("Busy..." if busy else "Capture")
         error = self.service.error
-        self.status.setText(error or self.service.message)
+        if error:
+            status = error
+        elif control.held:
+            status = f"Controlled by {control.client}"
+        else:
+            status = self.service.message
+        self.status.setText(status)
         self.status.setStyleSheet("color: #f66;" if error else "")
         if frame is None or frame.sequence == self._last_sequence:
             return
@@ -441,7 +497,7 @@ class MainWindow(QtWidgets.QWidget):
         if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Q):
             self.close()
         elif event.key() == Qt.Key.Key_Space:
-            self.service.request_capture()  # ignored while busy
+            self._capture()
         else:
             super().keyPressEvent(event)
 

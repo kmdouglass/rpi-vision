@@ -2,15 +2,22 @@
 
 It runs the camera in a thread of its own, keeps the latest frame for previews, applies the settings that clients
 change, and runs captures. Clients never touch the backend; they call the methods here, which are thread-safe.
+
+Several front ends can share it (the touch screen and the HTTP API). Each change is published as an `Event`, so that
+every front end shows it, and one client at a time can take control (`acquire_control`): until it releases control or
+control expires, commands without its token are refused with `ControlLocked`.
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,20 +37,96 @@ SETTLE_TIMEOUT_FRAMES = 15
 # A burst is held in memory until it is written, and only one capture runs or waits at a time; this caps its size so
 # that it fits beside the GUI on a 2 GB Raspberry Pi.
 MAX_BURST_BYTES = 512 << 20
+# Control lapses this many seconds after the last request of the client that holds it, so that a client that crashes
+# does not leave the touch screen locked.
+CONTROL_TTL_S = 30.0
+MAX_CLIENT_NAME = 64
+EVENT_HISTORY = 256
+
+
+class ControlLocked(Exception):
+    """A command came without the token of the client that controls the camera."""
+
+    def __init__(self, client: str) -> None:
+        super().__init__(f"the camera is controlled by {client}")
+        self.client = client
+
+
+class ControlExpired(Exception):
+    """A client tried to renew control with a token that no longer holds it, because control expired or was
+    released. It has to take control again, knowing that others may have changed the settings meanwhile."""
+
+    def __init__(self) -> None:
+        super().__init__("control expired or was released; take it again without the old token")
+
+
+class InvalidSettings(ValueError):
+    """A change of settings that cannot be applied, even after clamping."""
+
+
+class ServiceStopped(RuntimeError):
+    """The service stopped while a client waited for it."""
 
 
 @dataclass(frozen=True)
 class CaptureResult:
+    id: int
     base: Path
     files: tuple[Path, ...]
     n_frames: int
     settled: bool
+    requested_at: datetime
     finished: datetime
     error: str | None = None
 
     @property
     def name(self) -> str:
         return self.base.name
+
+
+@dataclass(frozen=True)
+class ControlState:
+    """Who controls the camera: `client` is None when nobody does."""
+
+    client: str | None = None
+    expires_in_s: float | None = None
+
+    @property
+    def held(self) -> bool:
+        return self.client is not None
+
+
+@dataclass(frozen=True)
+class Event:
+    """A change of state, for front ends that show it: `kind` is `settings` (data: `Settings`), `capture`
+    (`CaptureResult`), `control` (`ControlState`) or `error` (`str`)."""
+
+    seq: int
+    kind: str
+    data: object
+
+    KINDS = frozenset({"settings", "capture", "control", "error"})
+
+    def __post_init__(self) -> None:
+        if self.kind not in self.KINDS:
+            raise ValueError(f"unknown event kind {self.kind!r}")
+
+
+@dataclass(frozen=True)
+class SnapResult:
+    """A frame taken with `settings`, cropped to their ROI."""
+
+    frame: Frame
+    settings: Settings
+    settled: bool
+
+
+@dataclass(frozen=True)
+class _Control:
+    token: str
+    client: str
+    expires_at: float
+    requests_in_progress: int = 0
 
 
 def is_settled(frame: Frame, settings: Settings) -> bool:
@@ -69,6 +152,9 @@ class CameraService:
         out_dir: Path,
         settings: Settings | None = None,
         software: SoftwareVersions | None = None,
+        *,
+        control_ttl_s: float = CONTROL_TTL_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.backend = backend
         self.software = software if software is not None else collect()
@@ -81,11 +167,12 @@ class CameraService:
         self.model = backend.model
 
         self._lock = threading.Condition()
-        self._settings = self._validated(Settings(), settings or Settings())
+        self._settings = self._validated(Settings(), settings or Settings(), rescale_roi=False)
         self._controls_dirty = False
         self._mode_dirty = False
         self._latest: Frame | None = None
-        self._pending: deque[datetime] = deque()
+        self._pending: deque[tuple[int, datetime]] = deque()
+        self._next_capture_id = 1
         self._capturing = False
         self._writes_in_flight = 0
         self._captures: deque[CaptureResult] = deque(maxlen=200)
@@ -96,6 +183,11 @@ class CameraService:
         self._running = False
         self._thread: threading.Thread | None = None
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rpi-vision-writer")
+        self._events: deque[Event] = deque(maxlen=EVENT_HISTORY)
+        self._event_seq = 0
+        self._control: _Control | None = None
+        self._control_ttl_s = control_ttl_s
+        self._clock = clock
 
     # Lifecycle
 
@@ -166,6 +258,11 @@ class CameraService:
                 self._lock.wait(remaining)
             return None
 
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._running
+
     def captures(self) -> list[CaptureResult]:
         """Captures of this session, newest first."""
         with self._lock:
@@ -186,38 +283,192 @@ class CameraService:
         with self._lock:
             return self._error
 
-    # Commands from clients
-
-    def update(self, **changes: object) -> Settings:
-        """Change settings; values are clamped to what the camera supports. Returns the settings now in force."""
+    @property
+    def last_event_seq(self) -> int:
         with self._lock:
+            return self._event_seq
+
+    def events_after(self, seq: int, timeout: float) -> list[Event]:
+        """The events newer than `seq`, waiting up to `timeout` seconds for one; an empty list if none comes or the
+        service stops. Only the latest `EVENT_HISTORY` events are kept."""
+        deadline = time.monotonic() + timeout
+        with self._lock:
+            while True:
+                events = [e for e in self._events if e.seq > seq]
+                remaining = deadline - time.monotonic()
+                if events or remaining <= 0 or not self._running:
+                    return events
+                self._lock.wait(remaining)
+
+    # Commands from clients. Each takes the token of the client that sends it, if it has one, and raises
+    # `ControlLocked` if another client controls the camera.
+
+    def update(self, token: str | None = None, **changes: object) -> Settings:
+        """Change settings; values are clamped to what the camera supports. Returns the settings now in force.
+
+        A new `mode_index` without a new `roi` rescales the current ROI to the new mode; an `roi` given with it is in
+        the new mode's pixels. An ROI that would be smaller than `Roi.MIN_SIZE` raises `InvalidSettings`.
+        """
+        with self._lock:
+            self._check_control(token)
             old = self._settings
-            new = self._validated(old, old.with_changes(**changes))
+            new = self._validated(old, old.with_changes(**changes), rescale_roi="roi" not in changes)
+            if changes.get("roi") is not None and new.roi is None:
+                raise InvalidSettings(f"the ROI must be at least {Roi.MIN_SIZE} pixels wide and high within the frame")
             if new.mode_index != old.mode_index:
                 self._mode_dirty = True
             if (new.exposure_us, new.gain) != (old.exposure_us, old.gain):
                 self._controls_dirty = True
             self._settings = new
+            if new != old:
+                self._emit("settings", new)
             return new
 
-    def request_capture(self) -> bool:
-        """Start a capture with the settings in force when it starts. Refused (returns False) while one is still
-        pending, running or being written, so that bursts never pile up in memory."""
+    def request_capture(self, token: str | None = None) -> int | None:
+        """Start a capture with the settings in force when it starts, and return its id. Refused (returns None)
+        while one is still pending, running or being written, so that bursts never pile up in memory."""
         with self._lock:
+            self._check_control(token)
             if self._pending or self._capturing or self._writes_in_flight > 0:
-                return False
-            self._pending.append(datetime.now(UTC))
+                return None
+            capture_id = self._next_capture_id
+            self._next_capture_id += 1
+            self._pending.append((capture_id, datetime.now(UTC)))
             self._message = "Capturing..."
             self._lock.notify_all()
-            return True
+            return capture_id
+
+    def snap(self, token: str | None = None, timeout: float | None = None) -> SnapResult:
+        """Wait for the next frame taken with the current settings and return it, cropped to the ROI.
+
+        As for a capture, that is the first new frame of the current sensor mode whose exposure and gain match the
+        settings (`is_settled`), or the `SETTLE_TIMEOUT_FRAMES`-th, unsettled, if none does. If the settings change
+        while it waits, it waits for the new ones. Raises `TimeoutError` after `timeout` seconds (by default 5 s plus
+        20 exposure times) and `ServiceStopped` if the service stops.
+        """
+        with self._lock:
+            self._check_control(token)
+            settings = self._settings
+            if timeout is None:
+                timeout = 5.0 + 20 * settings.exposure_us / 1e6
+            deadline = time.monotonic() + timeout
+            after = self._latest.sequence if self._latest is not None else -1
+            seen = 0
+            while self._running:
+                frame = self._latest
+                if frame is not None and frame.sequence > after:
+                    after = frame.sequence
+                    if self._settings != settings:
+                        settings, seen = self._settings, 0
+                    elif frame.raw.shape[::-1] == self.modes[settings.mode_index].size:
+                        seen += 1
+                        settled = is_settled(frame, settings)
+                        if settled or seen >= SETTLE_TIMEOUT_FRAMES:
+                            return SnapResult(replace(frame, raw=crop(frame.raw, settings.roi)), settings, settled)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"no frame with the current settings within {timeout:.1f} s")
+                self._lock.wait(remaining)
+            raise ServiceStopped("the camera service stopped")
+
+    # Control
+
+    def control_state(self) -> ControlState:
+        with self._lock:
+            self._expire_control()
+            return self._control_state()
+
+    def acquire_control(self, client: str = "", token: str | None = None) -> tuple[str, ControlState]:
+        """Take control of the camera for `client`, or renew it with the `token` it was given (the name can then be
+        left out). Returns the token and the new state. Raises `ControlLocked` if another client has control, and
+        `ControlExpired` if `token` no longer holds it."""
+        client = str(client).strip()
+        if len(client) > MAX_CLIENT_NAME:
+            raise ValueError(f"the client name must be 1 to {MAX_CLIENT_NAME} characters")
+        with self._lock:
+            self._expire_control()
+            control = self._control
+            if control is not None and control.token != token:
+                raise ControlLocked(control.client)
+            if control is None and token is not None:
+                raise ControlExpired()
+            expires_at = self._clock() + self._control_ttl_s
+            if control is None:
+                if not client:
+                    raise ValueError(f"the client name must be 1 to {MAX_CLIENT_NAME} characters")
+                self._control = _Control(secrets.token_urlsafe(16), client, expires_at)
+                self._emit("control", self._control_state())
+            else:
+                self._control = replace(control, client=client or control.client, expires_at=expires_at)
+            return self._control.token, self._control_state()
+
+    def release_control(self, token: str | None) -> None:
+        """Give up control. Nothing happens if nobody has control; raises `ControlLocked` if another client has."""
+        with self._lock:
+            self._expire_control()
+            if self._control is None:
+                return
+            self._check_control(token)
+            self._control = None
+            self._emit("control", self._control_state())
+
+    @contextmanager
+    def using_control(self, token: str | None) -> Iterator[None]:
+        """Keep control from expiring while a request with its token runs, and renew it when the request ends.
+        Does nothing for a token that does not hold control."""
+        with self._lock:
+            self._expire_control()
+            holds = token is not None and self._control is not None and self._control.token == token
+            if holds:
+                assert self._control is not None
+                self._control = replace(self._control, requests_in_progress=self._control.requests_in_progress + 1)
+        try:
+            yield
+        finally:
+            if holds:
+                with self._lock:
+                    control = self._control
+                    if control is not None and control.token == token:
+                        self._control = replace(
+                            control,
+                            requests_in_progress=control.requests_in_progress - 1,
+                            expires_at=self._clock() + self._control_ttl_s,
+                        )
 
     # Internals
 
-    def _validated(self, old: Settings, new: Settings) -> Settings:
+    def _emit(self, kind: str, data: object) -> None:
+        """Publish an event; the caller holds the lock."""
+        self._event_seq += 1
+        self._events.append(Event(self._event_seq, kind, data))
+        self._lock.notify_all()
+
+    def _control_state(self) -> ControlState:
+        control = self._control
+        if control is None:
+            return ControlState()
+        if control.requests_in_progress > 0:
+            return ControlState(control.client, self._control_ttl_s)
+        return ControlState(control.client, max(control.expires_at - self._clock(), 0.0))
+
+    def _check_control(self, token: str | None) -> None:
+        """Raise `ControlLocked` unless nobody has control or `token` holds it; the caller holds the lock."""
+        self._expire_control()
+        if self._control is not None and self._control.token != token:
+            raise ControlLocked(self._control.client)
+
+    def _expire_control(self) -> None:
+        control = self._control
+        if control is not None and control.requests_in_progress == 0 and self._clock() >= control.expires_at:
+            log.info("control by %s expired", control.client)
+            self._control = None
+            self._emit("control", self._control_state())
+
+    def _validated(self, old: Settings, new: Settings, rescale_roi: bool) -> Settings:
         mode_index = int(clamp(int(new.mode_index), 0, len(self.modes) - 1))
         mode = self.modes[mode_index]
         roi = new.roi
-        if roi is not None and mode_index != old.mode_index and new.roi == old.roi:
+        if roi is not None and mode_index != old.mode_index and rescale_roi:
             # The ROI is in the old mode's pixels; rescale it to the new mode.
             old_size = self.modes[old.mode_index].size
             fx, fy = mode.size[0] / old_size[0], mode.size[1] / old_size[1]
@@ -251,6 +502,7 @@ class CameraService:
             with self._lock:
                 if not self._running:
                     break
+                self._expire_control()
                 settings = self._settings
                 mode_dirty, controls_dirty = self._mode_dirty, self._controls_dirty
                 self._mode_dirty = self._controls_dirty = False
@@ -282,10 +534,10 @@ class CameraService:
                             # Settings changed while this frame was exposed: take the capture with the new ones, after
                             # the next frame (and after the camera settles, if exposure, gain or mode changed).
                             continue
-                        requested_at = self._pending.popleft()
+                        capture_id, requested_at = self._pending.popleft()
                         self._capturing = True
                     try:
-                        self._capture(settings, requested_at, settled=is_settled(frame, settings))
+                        self._capture(capture_id, settings, requested_at, settled=is_settled(frame, settings))
                     finally:
                         with self._lock:
                             self._capturing = False
@@ -294,6 +546,7 @@ class CameraService:
                 with self._lock:
                     self._error = f"{type(exc).__name__}: {exc}"
                     self._message = "Camera error, restarting"
+                    self._emit("error", self._error)
                 try:
                     self.backend.stop()
                 except Exception:
@@ -301,21 +554,24 @@ class CameraService:
                 started = False
                 time.sleep(1.0)
 
-    def _capture(self, settings: Settings, requested_at: datetime, settled: bool) -> None:
+    def _capture(self, capture_id: int, settings: Settings, requested_at: datetime, settled: bool) -> None:
         base = capture_base(self.out_dir, datetime.now(UTC), settings.label)
         try:
-            self._take_capture(base, settings, requested_at, settled)
+            self._take_capture(capture_id, base, settings, requested_at, settled)
         except Exception as exc:
             # Record the failure, so that it shows in the list of captures and in the status after the camera
             # restarts, then let the camera loop restart the camera.
             error = f"{type(exc).__name__}: {exc}"
-            result = CaptureResult(base, (), 0, settled, datetime.now(UTC), error)
+            result = CaptureResult(capture_id, base, (), 0, settled, requested_at, datetime.now(UTC), error)
             with self._lock:
                 self._captures.append(result)
                 self._message_after_error = f"Capture {base.name} failed: {error}"
+                self._emit("capture", result)
             raise
 
-    def _take_capture(self, base: Path, settings: Settings, requested_at: datetime, settled: bool) -> None:
+    def _take_capture(
+        self, capture_id: int, base: Path, settings: Settings, requested_at: datetime, settled: bool
+    ) -> None:
         mode = self.modes[settings.mode_index]
         base.parent.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
@@ -340,9 +596,18 @@ class CameraService:
         with self._lock:
             self._writes_in_flight += 1
             self._message = "Saving..."
-        self._writer.submit(self._write, base, frames, metadata, settings.save_npy, settled)
+        self._writer.submit(self._write, capture_id, base, frames, metadata, settings.save_npy, settled, requested_at)
 
-    def _write(self, base: Path, frames: list[Frame], metadata: dict, save_npy: bool, settled: bool) -> None:
+    def _write(
+        self,
+        capture_id: int,
+        base: Path,
+        frames: list[Frame],
+        metadata: dict,
+        save_npy: bool,
+        settled: bool,
+        requested_at: datetime,
+    ) -> None:
         error = None
         files: list[Path] = []
         try:
@@ -350,10 +615,13 @@ class CameraService:
         except Exception as exc:
             log.exception("could not write %s", base)
             error = f"{type(exc).__name__}: {exc}"
-        result = CaptureResult(base, tuple(files), len(frames), settled, datetime.now(UTC), error)
+        result = CaptureResult(
+            capture_id, base, tuple(files), len(frames), settled, requested_at, datetime.now(UTC), error
+        )
         with self._lock:
             self._writes_in_flight -= 1
             self._captures.append(result)
+            self._emit("capture", result)
             if error:
                 self._message = f"Save failed: {error}"
             else:

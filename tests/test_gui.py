@@ -114,3 +114,49 @@ def test_roi_drawn_on_a_frame_of_the_previous_mode_is_scaled(window, service):
     service.update(mode_index=1)  # twice the resolution; the preview still shows a frame of mode 0
     win._roi_selected(Roi(100, 200, 300, 400))
     assert service.settings.roi == Roi(200, 400, 600, 800)
+
+
+def test_controls_follow_changes_from_other_front_ends(window, service):
+    app, win = window
+    pump(app)
+    service.update(exposure_us=50_000, gain=4.0, n_frames=5)  # as from the HTTP API
+    pump(app)
+    assert "50.0 ms" in win.exposure.value.text()
+    assert "4.00x" in win.gain.value.text()
+    assert "5" in win.frames.value.text()
+
+
+def test_controls_are_locked_while_a_client_has_control(window, service):
+    app, win = window
+    token, _ = service.acquire_control("microscope-pc")
+    pump(app)
+    assert win.status.text() == "Controlled by microscope-pc"
+    for widget in (win.exposure, win.gain, win.frames, win.roi_button, win.full_button, win.capture_button):
+        assert not widget.isEnabled()
+    assert win.zoom_button.isEnabled() is (service.settings.roi is not None)
+    # A capture or a change that slips through (control taken between two refreshes) is ignored, not a crash.
+    win._capture()
+    win._step_exposure(1)
+    win._roi_selected(gui.Roi(0, 0, 100, 100))
+    assert service.captures() == [] and service.settings.exposure_us == 10_000
+    menu = gui.MenuDialog(service, win)
+    assert not menu.label.isEnabled()
+    menu.accept()
+
+    service.release_control(token)
+    pump(app)
+    assert win.exposure.isEnabled() and win.capture_button.isEnabled()
+    win._step_exposure(1)
+    assert service.settings.exposure_us == 12_500
+
+
+def test_the_menu_keeps_changes_made_elsewhere_while_it_was_open(window, service):
+    _, win = window
+    menu = gui.MenuDialog(service, win)
+    service.update(label="from-api", mode_index=1, save_npy=True)  # as from the HTTP API
+    menu.accept()  # Done, without touching anything
+    assert service.settings.label == "from-api" and service.settings.mode_index == 1
+    menu = gui.MenuDialog(service, win)
+    menu.label.setText("bfp")
+    menu.accept()
+    assert service.settings.label == "bfp" and service.settings.mode_index == 1
