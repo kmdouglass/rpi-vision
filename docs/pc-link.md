@@ -10,8 +10,8 @@ Over the link:
 - **Planned:** an HTTP API served by the app on the Pi, for live preview, control and raw frames. Its first client
   will be Python software on the PC; a browser page comes second. See [http-api.md](http-api.md).
 
-> **Status:** written before it was tried. The commands follow NetworkManager (which Raspberry Pi OS Trixie uses)
-> and Windows 10/11 defaults. Correct this page where the hardware disagrees.
+Tested in December 2026 with a Raspberry Pi 5 on Raspberry Pi OS Trixie and a Windows PC with a USB-Ethernet
+adapter.
 
 ## Hardware
 
@@ -19,7 +19,18 @@ Over the link:
 - An ordinary Ethernet cable from it to the Pi. A crossover cable is not needed: gigabit ports swap pairs themselves.
 
 At gigabit speed the link moves about 110 MB/s, so a full-resolution raw frame (4056x3040, stored as uint16, about
-25 MB) takes a quarter of a second, and the largest burst the app captures (512 MiB) about 5 s.
+25 MB) takes a quarter of a second, and the largest burst the app captures (512 MiB) about 5 s. A test copy of
+500 MiB with `scp` took 8 s, including the SSH login.
+
+To check the speed, make a test file on the Pi (`head -c 500M /dev/urandom > /tmp/link-test.bin`) and time copying
+it on the PC:
+
+```powershell
+Measure-Command { scp <user>@<hostname>.local:/tmp/link-test.bin $env:TEMP\ } | Select-Object TotalSeconds
+```
+
+Much more than 10 s means the adapter runs at 100 Mbit/s: check its speed under *Status* in `ncpa.cpl`, and try
+another USB 3 port or cable. Delete the test file on both machines afterward.
 
 ## Addresses
 
@@ -36,27 +47,60 @@ a short wait (up to about a minute). Leave the adapter's IPv4 settings on *Obtai
 sudo nmcli connection add type ethernet ifname eth0 con-name pc-link \
     ipv4.method link-local ipv6.method disabled connection.autoconnect-priority 10
 sudo nmcli connection up pc-link
-ip -4 address show eth0     # shows the 169.254.x.x address
+ip -4 address show eth0     # inet 169.254.x.x/16 ... scope link
+ip -6 address show eth0     # prints nothing
+ip route                    # 169.254.0.0/16 and 224.0.0.0/4 on eth0, no default route
 ```
 
 IPv6 is off on the link so that `<hostname>.local` resolves only to the IPv4 address, which the HTTP API needs.
 The priority makes this profile win over NetworkManager's default wired profile, which waits for a DHCP server that
 the link does not have. If the Pi is ever plugged into a network with DHCP, bring the default profile up instead
-(`nmcli connection` lists them).
+(`nmcli connection` lists them). The `224.0.0.0/4` route carries the multicast that mDNS uses to announce the Pi's
+name. With no default route, the Pi has no internet access over the link (see
+[Internet for updates](#internet-for-updates)).
+
+**Setting this up over SSH.** If you are logged in to the Pi over the cable already, through Internet Connection
+Sharing, adding the profile does not take over the port, so the session stays up. Reboot the Pi instead of running
+`nmcli connection up`, and turn sharing off on the PC while it restarts (below); the Pi comes back on the link.
 
 **Names.** The Pi announces itself as `<hostname>.local` over mDNS (`hostname` on the Pi prints the name). Windows
 10 and 11 resolve `.local` names, so `ping <hostname>.local` from the PC should answer. If it does not, use the
 address that `ip -4 address show eth0` printed; it stays the same as long as no other machine on the link claims it.
 
+**Check it on the PC,** in PowerShell:
+
+```powershell
+ipconfig                                         # the adapter: Autoconfiguration IPv4 Address 169.254.x.x, no gateway
+Resolve-DnsName <hostname>.local -Type A         # the Pi's 169.254.x.x address
+Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory   # Unidentified network, Public
+```
+
 ### Keep the link private
 
-- **Do not turn on Internet Connection Sharing** for the adapter on Windows. The link stays a private connection
-  between two machines, and the Pi stays off the institute network.
+- **Do not leave Internet Connection Sharing on** for the adapter on Windows. Without it the link stays a private
+  connection between two machines, and the Pi stays off the institute network. Turn it on only to update the Pi (see
+  [Internet for updates](#internet-for-updates)).
 - Windows files the link under *Unidentified network*, with the *Public* firewall profile. That blocks connections
   into the PC, which nothing here needs: the PC is always the client.
 - The institute connection stays the PC's default route, since the link has no gateway.
 - If the Pi also has Wi-Fi configured, its SSH server, and the HTTP API when it comes, can be reached there too.
   Turn Wi-Fi off on the Pi if it is not needed (`nmcli radio wifi off`).
+
+### Internet for updates
+
+On the link the Pi has no internet access, which `git pull` and `apt` need. To update it, share the PC's connection
+for a while:
+
+1. On the PC, open `ncpa.cpl`, then the *Properties* of the institute adapter, and on the *Sharing* tab tick *Allow
+   other network users to connect through this computer's Internet connection*, choosing the USB adapter.
+2. On the Pi: `sudo nmcli connection up "Wired connection 1"`. It gets an address in `192.168.137.0/24` from the PC,
+   and the PC is `192.168.137.1`. An SSH session over the link drops here; log in again with
+   `ssh <user>@<hostname>.local`.
+3. Update, then untick sharing on the PC. Windows sets the USB adapter back to *Obtain an IP address automatically*;
+   check that it did.
+4. On the Pi: `sudo nmcli connection up pc-link`, or reboot it.
+
+While sharing is on, the Pi can reach the institute network and the internet, though nothing there can connect to it.
 
 ## SSH and SFTP
 
