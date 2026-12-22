@@ -386,7 +386,8 @@ class MainWindow(QtWidgets.QWidget):
 
     def _step_exposure(self, sign: int) -> None:
         s = self.service.settings
-        self._update(exposure_us=step_exposure(s.exposure_us, sign, self.service.exposure_limits))
+        limits = self.service.mode_exposure_limits(s.mode_index)
+        self._update(exposure_us=step_exposure(s.exposure_us, sign, limits))
 
     def _step_gain(self, sign: int) -> None:
         s = self.service.settings

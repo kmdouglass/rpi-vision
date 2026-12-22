@@ -241,6 +241,14 @@ class CameraService:
     def max_frames(self) -> int:
         return max_frames(self.mode)
 
+    def mode_exposure_limits(self, mode_index: int) -> tuple[float, float]:
+        """The shortest and longest exposures in a sensor mode: the mode's own limits, within the camera's."""
+        low, high = self.exposure_limits
+        limits = self.modes[mode_index].exposure_limits
+        if limits is not None:
+            low, high = max(low, limits[0]), min(high, limits[1])
+        return low, high
+
     def latest_frame(self) -> Frame | None:
         with self._lock:
             return self._latest
@@ -481,7 +489,7 @@ class CameraService:
         return replace(
             new,
             mode_index=mode_index,
-            exposure_us=float(round(clamp(float(new.exposure_us), *self.exposure_limits))),
+            exposure_us=float(round(clamp(float(new.exposure_us), *self.mode_exposure_limits(mode_index)))),
             gain=round(clamp(float(new.gain), *self.gain_limits), 3),
             n_frames=int(clamp(int(new.n_frames), 1, max_frames(mode))),
             roi=roi,

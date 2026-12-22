@@ -84,10 +84,12 @@ What the camera is and can do. It does not change while the app runs.
 {
   "model": "imx477",
   "modes": [
-    {"index": 0, "width": 2028, "height": 1520, "bit_depth": 12, "max_fps": 40.0, "max_frames": 87},
-    {"index": 1, "width": 4056, "height": 3040, "bit_depth": 12, "max_fps": 10.0, "max_frames": 21}
+    {"index": 0, "width": 2028, "height": 1520, "bit_depth": 12, "binning": 2, "max_fps": 45.19,
+     "max_frames": 87, "exposure_limits_us": [56.0, 674181621.0]},
+    {"index": 1, "width": 4056, "height": 3040, "bit_depth": 12, "binning": 1, "max_fps": 11.72,
+     "max_frames": 21, "exposure_limits_us": [110.0, 694422939.0]}
   ],
-  "exposure_limits_us": [31, 667000000],
+  "exposure_limits_us": [56.0, 694422939.0],
   "gain_limits": [1.0, 22.26],
   "supports_dng": true,
   "software": {"app": "0.1.0", "python": "3.13.5", "packages": {"python3-picamera2": "0.3.31-1"}}
@@ -119,8 +121,9 @@ Everything a client needs to show the camera's state, in one request.
 ```
 
 The response is the settings now in force, after the same checks the touch screen's changes go through: values are
-clamped to the camera's limits, the ROI is aligned to even pixels so it keeps the Bayer order, and `save_npy` stays
-on unless `save_dng` is on. A client compares the response with what it asked for to see what was clamped.
+clamped to the camera's limits (the exposure to those of the sensor mode, which `GET /camera` lists per mode), the
+ROI is aligned to even pixels so it keeps the Bayer order, and `save_npy` stays on unless `save_dng` is on. A client
+compares the response with what it asked for to see what was clamped.
 
 The ROI is `[x, y, width, height]` in the pixels of the sensor mode, or `null` for the full frame:
 

@@ -7,6 +7,9 @@ libcamera all the same.
 
 from __future__ import annotations
 
+import logging
+import math
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +41,14 @@ def parse_raw_format(fmt: str, bit_depth: int) -> tuple[str, int]:
     raise ValueError(f"raw format {fmt!r} does not match a {bit_depth}-bit sensor mode")
 
 
+def quiet_logs() -> None:
+    """Show only warnings and errors from libcamera and Picamera2, which otherwise log every step of configuring the
+    camera. Call before the backend is created: libcamera reads its log level when Picamera2 is first imported. A
+    `LIBCAMERA_LOG_LEVELS` already set in the environment wins."""
+    os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:WARN")
+    logging.getLogger("picamera2").setLevel(logging.WARNING)
+
+
 class PicameraBackend:
     supports_dng = True
 
@@ -47,9 +58,14 @@ class PicameraBackend:
         self._picam2: Any = Picamera2(camera_index)
         properties = self._picam2.camera_properties
         self.model = str(properties.get("Model", "unknown"))
-        self._controls = self._picam2.camera_controls
         self._unpacked: dict[tuple[tuple[int, int], int], str] = {}
+        self._mode: SensorMode | None = None
+        # Reading the sensor modes configures the camera in each one, which updates the controls' limits: before, they
+        # describe only the default configuration (an exposure of at most one frame at 15 fps, a gain of at most 16).
+        # So the modes come first, and the controls after. Even then, the frame duration limits are those of the last
+        # mode probed; `_manual_controls` uses each mode's own frame rate instead.
         self._modes = self._read_modes()
+        self._controls = self._picam2.camera_controls
         self._order = "RGGB"
         self._shift = 0
         self._bit_depth = 12
@@ -67,12 +83,14 @@ class PicameraBackend:
             size = tuple(m["size"])
             # The mode's unpacked format names the sensor's own Bayer order, such as SBGGR12.
             self._unpacked[(size, bit_depth)] = str(m.get("unpacked") or f"SRGGB{bit_depth}")
+            exposure = m.get("exposure_limits")
             modes.append(
                 SensorMode(
                     size=size,
                     bit_depth=bit_depth,
                     crop_limits=tuple(m["crop_limits"]),
                     max_fps=float(m.get("fps", 0.0)),
+                    exposure_limits=(float(max(exposure[0], 1)), float(exposure[1])) if exposure else None,
                 )
             )
         # Binned (faster) modes first, so that the default mode is the quick one.
@@ -89,7 +107,13 @@ class PicameraBackend:
         return list(self._modes)
 
     def exposure_limits(self) -> tuple[float, float]:
-        low, high, _ = self._controls["ExposureTime"]
+        """The shortest and longest exposures of any of the modes, as the sensor modes report them. Each mode has
+        limits of its own (`SensorMode.exposure_limits`), which the service applies."""
+        limits = [m.exposure_limits for m in self._modes if m.exposure_limits is not None]
+        if limits:
+            low, high = min(lo for lo, _ in limits), max(hi for _, hi in limits)
+        else:
+            low, high, _ = self._controls["ExposureTime"]
         return (float(max(low, 1)), float(high))
 
     def gain_limits(self) -> tuple[float, float]:
@@ -108,12 +132,16 @@ class PicameraBackend:
         if "AwbEnable" in self._controls:
             controls["AwbEnable"] = False
         if "FrameDurationLimits" in self._controls:
-            # Let the frame time stretch to fit long exposures and shrink for short ones.
+            # Let the frame time stretch to fit long exposures and shrink for short ones, down to the shortest frame of
+            # the current mode. The control's own lower limit is that of whichever mode was configured last.
             low, high, _ = self._controls["FrameDurationLimits"]
+            if self._mode is not None and self._mode.max_fps > 0:
+                low = math.ceil(1e6 / self._mode.max_fps)
             controls["FrameDurationLimits"] = (int(low), int(high))
         return controls
 
     def start(self, mode: SensorMode, exposure_us: float, gain: float) -> None:
+        self._mode = mode
         # Picamera2 turns a request for unpacked raw into 16-bit, left-aligned samples on a Pi 5.
         unpacked = self._unpacked.get((mode.size, mode.bit_depth), f"SRGGB{mode.bit_depth}")
         config = self._picam2.create_video_configuration(

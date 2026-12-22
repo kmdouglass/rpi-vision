@@ -42,6 +42,12 @@ python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt
 ~/.venvs/rpi-vision/bin/rpi-vision modes                          # lists the sensor modes and limits
 ```
 
+If `rpicam-hello --list-cameras` says *No cameras available!*, check the ribbon cable with the Pi switched off. The
+Pi 5 needs the camera cable with a narrow 22-pin end for the Pi and a wide 15-pin end for the HQ camera, pushed fully
+in with the latch closed at both ends. Its contacts must face the way the
+[camera documentation](https://www.raspberrypi.com/documentation/accessories/camera.html) shows for the Pi 5: a
+cable that is upside down at either end gives exactly this message, and nothing in the kernel log.
+
 The app is developed for Trixie. Bookworm should work too, with `python3-pyqt5` if `python3-pyqt6` is missing, but
 it is not tested there.
 
@@ -92,7 +98,15 @@ rpi-vision --simulate gui --windowed   # on a computer without a camera
 ```
 
 Common options go before the command: `--out DIR` (default `~/rpi-vision-captures`), `--label TEXT`,
-`--exposure-ms`, `--gain`. Keyboard: Space captures, Esc quits.
+`--exposure-ms`, `--gain`, and `-v` for detailed logs, including libcamera's. Keyboard: Space captures, Esc quits.
+
+**From SSH.** The GUI needs the Pi's desktop. To start it from an SSH session, with the desktop logged in as the same
+user, point it at the desktop's Wayland session; the window opens on the touch screen and the log stays in the SSH
+terminal:
+
+```sh
+WAYLAND_DISPLAY=wayland-0 QT_QPA_PLATFORM=wayland rpi-vision gui --http
+```
 
 **Touch screen.** The preview takes 640x480 on the left, with the actual exposure and gain and the statistics of the
 green pixels in the ROI (maximum, mean, black level, headroom in stops before saturation, saturated fraction) at the

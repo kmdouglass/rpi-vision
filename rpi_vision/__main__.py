@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from .api import DEFAULT_PORT, ApiServer
@@ -17,16 +19,34 @@ from .settings import Settings
 DEFAULT_OUT = Path.home() / "rpi-vision-captures"
 
 
-def make_backend(simulate: bool, camera: int) -> Backend:
+def make_backend(simulate: bool, camera: int, verbose: bool = False) -> Backend:
     if simulate:
         from .simulated import SimulatedBackend
 
         return SimulatedBackend()
     try:
-        from .picamera import PicameraBackend
+        from .picamera import PicameraBackend, quiet_logs
     except ImportError as exc:  # pragma: no cover - depends on the machine
         raise SystemExit(f"Picamera2 is not available ({exc}); install python3-picamera2, or use --simulate") from exc
+    if not verbose:
+        quiet_logs()
     return PicameraBackend(camera)
+
+
+NO_DISPLAY = """no display to show the GUI on. Start `rpi-vision gui` from a terminal on the Pi's desktop, or from SSH
+with the desktop's Wayland session:
+
+    WAYLAND_DISPLAY=wayland-0 QT_QPA_PLATFORM=wayland rpi-vision gui
+
+`rpi-vision serve` runs the HTTP API without a display."""
+
+
+def has_display(environ: Mapping[str, str], platform: str | None = None) -> bool:
+    """Whether Qt has somewhere to show the GUI. On Linux that takes a Wayland or X11 session, or a platform chosen
+    explicitly (such as `offscreen` or `eglfs`); without one, Qt aborts with a message that does not say why."""
+    if not (platform or sys.platform).startswith("linux"):
+        return True
+    return any(environ.get(name) for name in ("WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM"))
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -59,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
-    backend = make_backend(args.simulate, args.camera)
+    if args.command == "gui" and not has_display(os.environ):
+        raise SystemExit(NO_DISPLAY)
+    backend = make_backend(args.simulate, args.camera, args.verbose)
 
     if args.command == "modes":
         print(f"Camera: {backend.model}")
