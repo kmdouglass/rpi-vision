@@ -7,6 +7,8 @@ libcamera all the same.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +40,14 @@ def parse_raw_format(fmt: str, bit_depth: int) -> tuple[str, int]:
     raise ValueError(f"raw format {fmt!r} does not match a {bit_depth}-bit sensor mode")
 
 
+def quiet_logs() -> None:
+    """Show only warnings and errors from libcamera and Picamera2, which otherwise log every step of configuring the
+    camera. Call before the backend is created: libcamera reads its log level when Picamera2 is first imported. A
+    `LIBCAMERA_LOG_LEVELS` already set in the environment wins."""
+    os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:WARN")
+    logging.getLogger("picamera2").setLevel(logging.WARNING)
+
+
 class PicameraBackend:
     supports_dng = True
 
@@ -47,9 +57,13 @@ class PicameraBackend:
         self._picam2: Any = Picamera2(camera_index)
         properties = self._picam2.camera_properties
         self.model = str(properties.get("Model", "unknown"))
-        self._controls = self._picam2.camera_controls
         self._unpacked: dict[tuple[tuple[int, int], int], str] = {}
+        self._mode_exposure: dict[tuple[tuple[int, int], int], tuple[float, float]] = {}
+        # Reading the sensor modes configures the camera in each one, which updates the controls' limits: before, they
+        # describe only the default configuration (an exposure of at most one frame at 15 fps, a gain of at most 16).
+        # So the modes come first, and the controls after.
         self._modes = self._read_modes()
+        self._controls = self._picam2.camera_controls
         self._order = "RGGB"
         self._shift = 0
         self._bit_depth = 12
@@ -67,6 +81,9 @@ class PicameraBackend:
             size = tuple(m["size"])
             # The mode's unpacked format names the sensor's own Bayer order, such as SBGGR12.
             self._unpacked[(size, bit_depth)] = str(m.get("unpacked") or f"SRGGB{bit_depth}")
+            if m.get("exposure_limits"):
+                low, high = m["exposure_limits"][:2]
+                self._mode_exposure[(size, bit_depth)] = (float(low), float(high))
             modes.append(
                 SensorMode(
                     size=size,
@@ -89,7 +106,17 @@ class PicameraBackend:
         return list(self._modes)
 
     def exposure_limits(self) -> tuple[float, float]:
-        low, high, _ = self._controls["ExposureTime"]
+        """The shortest and longest exposures of any of the modes, as the sensor modes report them. In a mode that
+        cannot reach a limit, libcamera clamps the exposure, and the frame's metadata shows the exposure it got."""
+        limits = [
+            self._mode_exposure[(m.size, m.bit_depth)]
+            for m in self._modes
+            if (m.size, m.bit_depth) in self._mode_exposure
+        ]
+        if limits:
+            low, high = min(lo for lo, _ in limits), max(hi for _, hi in limits)
+        else:
+            low, high, _ = self._controls["ExposureTime"]
         return (float(max(low, 1)), float(high))
 
     def gain_limits(self) -> tuple[float, float]:
