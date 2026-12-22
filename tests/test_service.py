@@ -260,3 +260,91 @@ def test_exposure_is_clamped_to_the_mode(tmp_path):
     assert svc.update(mode_index=1).exposure_us == 110
     assert svc.update(exposure_us=60).exposure_us == 110
     assert svc.mode_exposure_limits(1) == (110.0, 10_000_000.0)  # within the camera's own limits
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A service whose camera takes as long as its exposure, which starts at 9 s."""
+    svc = CameraService(SimulatedBackend(seed=0), tmp_path, Settings(exposure_us=9_000_000))
+    svc.start()
+    assert svc.wait_for_frame(0, timeout=10) is not None  # the simulated camera's first frame comes at once
+    yield svc
+    svc.stop()
+
+
+def test_a_change_interrupts_a_long_exposure(slow):
+    started = time.monotonic()
+    slow.update(exposure_us=10_000)
+    deadline = started + 3
+    frame = slow.latest_frame()
+    while frame.exposure_us != 10_000:
+        assert time.monotonic() < deadline, "the change waited for the end of the 9 s exposure"
+        frame = slow.wait_for_frame(frame.sequence, timeout=deadline - time.monotonic()) or frame
+    assert slow.error is None
+
+
+def test_stop_interrupts_a_long_exposure(slow):
+    started = time.monotonic()
+    slow.stop()
+    assert time.monotonic() - started < 2
+    assert not slow._thread
+
+
+class HookedBackend(SimulatedBackend):
+    """A simulated camera that runs a function on each start, as if the start took a while."""
+
+    def __init__(self, **kwargs):
+        super().__init__(seed=0, **kwargs)
+        self.on_start = []
+
+    def start(self, mode, exposure_us, gain):
+        if self.on_start:
+            self.on_start.pop(0)()  # a change arriving while the camera starts with the settings it was given
+        super().start(mode, exposure_us, gain)
+
+
+def test_a_change_during_a_restart_is_not_lost(tmp_path):
+    backend = HookedBackend()
+    svc = CameraService(backend, tmp_path, Settings(exposure_us=9_000_000))
+    svc.start()
+    try:
+        assert svc.wait_for_frame(0, timeout=10) is not None
+        # The first change (to 5 s) interrupts the 9 s frame. While the camera restarts with 5 s, a second change
+        # (to 10 ms) arrives; it must not wait for the end of the 5 s frame.
+        backend.on_start.append(lambda: svc.update(exposure_us=10_000))
+        started = time.monotonic()
+        svc.update(exposure_us=5_000_000)
+        frame = svc.latest_frame()
+        while frame.exposure_us != 10_000:
+            assert time.monotonic() - started < 3, "the second change waited for the 5 s frame"
+            frame = svc.wait_for_frame(frame.sequence, timeout=1) or frame
+    finally:
+        svc.stop()
+
+
+class LeftoverInterruptBackend(SimulatedBackend):
+    """A simulated camera that finds an interruption left over when the first frame of a capture is taken."""
+
+    def __init__(self):
+        super().__init__(seed=0, frame_rate_limit=False)
+        self.service = None
+        self.done = False
+
+    def next_frame(self, dng_path=None):
+        if self.service is not None and self.service._capturing and not self.done:
+            self.done = True
+            self.interrupt()
+        return super().next_frame(dng_path)
+
+
+def test_a_leftover_interruption_does_not_fail_a_capture(tmp_path):
+    backend = LeftoverInterruptBackend()
+    svc = CameraService(backend, tmp_path)
+    backend.service = svc
+    with svc:
+        svc.update(n_frames=3)
+        assert svc.request_capture()
+        wait_idle(svc)
+        (result,) = svc.captures()
+    assert backend.done
+    assert result.error is None and result.n_frames == 3

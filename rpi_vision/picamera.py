@@ -11,16 +11,20 @@ import logging
 import math
 import os
 import re
+import threading
+from concurrent.futures import CancelledError
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .backend import Frame, SensorMode
+from .backend import Frame, FrameInterrupted, SensorMode
 
 # The ISP's processed output is required by libcamera but unused: previews are made from the raw stream. Keep it small.
 MAIN_SIZE = (640, 480)
+# While waiting for a frame, check this often (in seconds) whether to stop waiting.
+INTERRUPT_POLL_S = 0.1
 
 
 def parse_raw_format(fmt: str, bit_depth: int) -> tuple[str, int]:
@@ -73,6 +77,7 @@ class PicameraBackend:
         self._stride = 0
         self._sequence = 0
         self._running = False
+        self._interrupt = threading.Event()
 
     def _read_modes(self) -> list[SensorMode]:
         modes = []
@@ -173,8 +178,35 @@ class PicameraBackend:
     def set_controls(self, exposure_us: float, gain: float) -> None:
         self._picam2.set_controls(self._manual_controls(exposure_us, gain))
 
+    def interrupt(self) -> None:
+        self._interrupt.set()
+
+    def _wait_for_request(self) -> Any:
+        """The next completed request. Waits in short steps, so that an interruption ends the wait within
+        `INTERRUPT_POLL_S` even during an exposure of minutes."""
+        job = self._picam2.capture_request(wait=False)
+        while True:
+            if self._interrupt.is_set():
+                self._interrupt.clear()
+                self._abandon(job)
+                raise FrameInterrupted("interrupted while waiting for a frame")
+            try:
+                return self._picam2.wait(job, timeout=INTERRUPT_POLL_S)
+            except TimeoutError:
+                continue
+
+    def _abandon(self, job: Any) -> None:
+        """Drop a request job that is no longer wanted. The caller stops the camera next."""
+        self._picam2.cancel_all_and_flush()
+        try:
+            # The job may have completed just before it was cancelled: give its request back to the camera.
+            request = job.get_result(timeout=0)
+        except (CancelledError, TimeoutError):
+            return
+        request.release()
+
     def next_frame(self, dng_path: Path | None = None) -> Frame:
-        request = self._picam2.capture_request()
+        request = self._wait_for_request()
         try:
             received = datetime.now(UTC)
             buffer = request.make_buffer("raw")

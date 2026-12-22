@@ -113,7 +113,8 @@ green pixels in the ROI (maximum, mean, black level, headroom in stops before sa
 top, and a log-scaled histogram at the bottom right (the last bin, red, is saturation). On the right:
 
 - **Exposure, Gain:** − and + step by a third of a stop on the photographic scale (10, 12.5, 16, 20 ms, ...); hold to
-  repeat. Exposure and gain are always manual.
+  repeat. Exposure and gain are always manual. Exposures can last minutes; a change during an exposure of a second
+  or more takes effect at once, abandoning that frame (except during a capture, which keeps its settings).
 - **Frames:** how many consecutive frames one capture saves (1, 2, 3, 5, 10, 20, 50, 100; capped at 512 MiB of raw data, so 21 full-resolution frames). A new capture is refused until the last one is saved.
 - **ROI** then drag across the preview to set the region that is saved and measured; **Full** clears it. **Zoom** shows
   only the ROI. **Auto** scales the display to the brightest pixel instead of the white level (display only).

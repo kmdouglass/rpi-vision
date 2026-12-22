@@ -2,10 +2,14 @@ import logging
 import math
 import os
 import sys
+import threading
+import time
 import types
+from concurrent.futures import CancelledError
 
 import pytest
 
+from rpi_vision.backend import FrameInterrupted
 from rpi_vision.picamera import PicameraBackend, parse_raw_format, quiet_logs
 
 
@@ -100,3 +104,58 @@ def test_frame_duration_follows_the_mode(monkeypatch):
     assert backend._manual_controls(10_000, 1.0)["FrameDurationLimits"] == (math.ceil(1e6 / 45.19), 694434742)
     backend._mode = full
     assert backend._manual_controls(10_000, 1.0)["FrameDurationLimits"] == (math.ceil(1e6 / 11.72), 694434742)
+
+
+class FakeJob:
+    def __init__(self, request=None):
+        self.request = request
+        self.cancelled = False
+
+    def get_result(self, timeout=None):
+        if self.cancelled:
+            raise CancelledError()
+        if self.request is None:
+            raise TimeoutError()
+        return self.request
+
+
+class WaitingPicamera2(FakePicamera2):
+    """A camera whose frame never arrives, as during a long exposure, or has just arrived."""
+
+    def __init__(self, index):
+        super().__init__(index)
+        self.job = FakeJob()
+
+    def capture_request(self, wait=None):
+        assert wait is False
+        return self.job
+
+    def wait(self, job, timeout=None):
+        time.sleep(timeout)
+        return job.get_result(timeout)
+
+    def cancel_all_and_flush(self):
+        if self.job.request is None:
+            self.job.cancelled = True
+
+
+def test_waiting_for_a_frame_can_be_interrupted(monkeypatch):
+    monkeypatch.setitem(sys.modules, "picamera2", types.SimpleNamespace(Picamera2=WaitingPicamera2))
+    backend = PicameraBackend(0)
+    threading.Timer(0.2, backend.interrupt).start()
+    started = time.monotonic()
+    with pytest.raises(FrameInterrupted):
+        backend.next_frame()
+    assert time.monotonic() - started < 1.0
+    assert backend._picam2.job.cancelled
+
+
+def test_a_request_that_arrives_as_it_is_abandoned_is_released(monkeypatch):
+    monkeypatch.setitem(sys.modules, "picamera2", types.SimpleNamespace(Picamera2=WaitingPicamera2))
+    backend = PicameraBackend(0)
+    released = []
+    backend._picam2.job = FakeJob(types.SimpleNamespace(release=lambda: released.append(True)))
+    backend.interrupt()
+    with pytest.raises(FrameInterrupted):
+        backend.next_frame()
+    assert released == [True]

@@ -8,13 +8,14 @@ pixels get most of the light.
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 
-from .backend import Frame, SensorMode
+from .backend import Frame, FrameInterrupted, SensorMode
 
 FULL_SIZE = (4056, 3040)
 BLACK_LEVEL = 256.0
@@ -39,6 +40,7 @@ class SimulatedBackend:
         self._next_controls: tuple[float, float] | None = None
         self._sequence = 0
         self._last_time = 0.0
+        self._interrupt = threading.Event()
 
     def sensor_modes(self) -> list[SensorMode]:
         return [
@@ -67,6 +69,9 @@ class SimulatedBackend:
     def set_controls(self, exposure_us: float, gain: float) -> None:
         self._next_controls = (exposure_us, gain)
 
+    def interrupt(self) -> None:
+        self._interrupt.set()
+
     def next_frame(self, dng_path: Path | None = None) -> Frame:
         if self._mode is None or self._rate is None:
             raise RuntimeError("camera not started")
@@ -75,9 +80,13 @@ class SimulatedBackend:
         if self._frame_rate_limit:
             period = max(self._exposure_us / 1e6, 1.0 / self._mode.max_fps)
             delay = self._last_time + period - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
+            if delay > 0 and self._interrupt.wait(delay):
+                self._interrupt.clear()
+                raise FrameInterrupted("interrupted during the exposure")
             self._last_time = time.monotonic()
+        if self._interrupt.is_set():
+            self._interrupt.clear()
+            raise FrameInterrupted("interrupted")
         exposure, gain = self._exposure_us, self._gain
         if self._next_controls is not None:
             self._exposure_us, self._gain = self._next_controls

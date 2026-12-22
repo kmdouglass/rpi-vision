@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Self
 
-from .backend import Backend, Frame, SensorMode
+from .backend import Backend, Frame, FrameInterrupted, SensorMode
 from .settings import MAX_FRAMES, Roi, Settings, clamp
 from .storage import capture_base, capture_metadata, crop, dng_path, write_capture
 from .versions import SoftwareVersions, collect
@@ -37,6 +37,10 @@ SETTLE_TIMEOUT_FRAMES = 15
 # A burst is held in memory until it is written, and only one capture runs or waits at a time; this caps its size so
 # that it fits beside the GUI on a 2 GB Raspberry Pi.
 MAX_BURST_BYTES = 512 << 20
+# A change of mode, exposure or gain interrupts a frame in progress if the exposure is at least this long, in
+# microseconds, so that it takes effect at once instead of after the frame. Shorter frames end soon anyway, sooner than
+# restarting the camera would take.
+INTERRUPT_EXPOSURE_US = 1_000_000
 # Control lapses this many seconds after the last request of the client that holds it, so that a client that crashes
 # does not leave the touch screen locked.
 CONTROL_TTL_S = 30.0
@@ -203,9 +207,11 @@ class CameraService:
         with self._lock:
             self._running = False
             self._lock.notify_all()
+        # Stop waiting for a frame, however long its exposure.
+        self.backend.interrupt()
         if self._thread is not None:
-            # The thread finishes the frame it is waiting for, which takes up to one exposure, then saves what a
-            # running capture has so far. Allow for a few long exposures before giving up on it.
+            # The thread stops waiting for its frame, then saves what a running capture has so far. Allow for a few
+            # long exposures all the same, in case the camera does not respond to the interruption.
             timeout = 10.0 + 3 * self.settings.exposure_us / 1e6
             self._thread.join(timeout=timeout)
             if self._thread.is_alive():
@@ -323,10 +329,16 @@ class CameraService:
             new = self._validated(old, old.with_changes(**changes), rescale_roi="roi" not in changes)
             if changes.get("roi") is not None and new.roi is None:
                 raise InvalidSettings(f"the ROI must be at least {Roi.MIN_SIZE} pixels wide and high within the frame")
-            if new.mode_index != old.mode_index:
+            mode_changed = new.mode_index != old.mode_index
+            controls_changed = (new.exposure_us, new.gain) != (old.exposure_us, old.gain)
+            if mode_changed:
                 self._mode_dirty = True
-            if (new.exposure_us, new.gain) != (old.exposure_us, old.gain):
+            if controls_changed:
                 self._controls_dirty = True
+            if (mode_changed or controls_changed) and old.exposure_us >= INTERRUPT_EXPOSURE_US and not self._capturing:
+                # Do not wait for the end of a long exposure with the old settings. A capture in progress keeps its
+                # settings and is not interrupted.
+                self.backend.interrupt()
             self._settings = new
             if new != old:
                 self._emit("settings", new)
@@ -549,6 +561,13 @@ class CameraService:
                     finally:
                         with self._lock:
                             self._capturing = False
+            except FrameInterrupted:
+                # A change of settings or `stop`: restart the camera with the settings now in force, if still running.
+                try:
+                    self.backend.stop()
+                except Exception:
+                    log.exception("could not stop the camera")
+                started = False
             except Exception as exc:  # keep the service alive; the camera is restarted
                 log.exception("camera error")
                 with self._lock:
@@ -573,7 +592,11 @@ class CameraService:
             result = CaptureResult(capture_id, base, (), 0, settled, requested_at, datetime.now(UTC), error)
             with self._lock:
                 self._captures.append(result)
-                self._message_after_error = f"Capture {base.name} failed: {error}"
+                if isinstance(exc, FrameInterrupted):
+                    # Only `stop` interrupts a capture, and no camera error follows to show the status after.
+                    self._message = f"Capture {base.name} interrupted"
+                else:
+                    self._message_after_error = f"Capture {base.name} failed: {error}"
                 self._emit("capture", result)
             raise
 
@@ -583,9 +606,24 @@ class CameraService:
         mode = self.modes[settings.mode_index]
         base.parent.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
-        for i in range(settings.n_frames):
+        restarts = 0
+        while len(frames) < settings.n_frames:
+            i = len(frames)
             path = dng_path(base, i) if settings.save_dng else None
-            frame = self.backend.next_frame(dng_path=path)
+            try:
+                frame = self.backend.next_frame(dng_path=path)
+            except FrameInterrupted:
+                if self._running and restarts < 3:
+                    # An interruption left over from a change of settings made before the capture started (changes
+                    # during a capture do not interrupt it): restart the camera with the capture's settings, and take
+                    # the frame again.
+                    restarts += 1
+                    self.backend.stop()
+                    self.backend.start(mode, settings.exposure_us, settings.gain)
+                    continue
+                if not frames:
+                    raise
+                break  # stopping: save the frames taken so far
             self._publish(frame)
             frames.append(replace(frame, raw=crop(frame.raw, settings.roi)))
             if not self._running:

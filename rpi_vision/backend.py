@@ -109,11 +109,15 @@ class Frame:
         return None if value is None else float(value)
 
 
+class FrameInterrupted(Exception):
+    """`Backend.next_frame` stopped waiting for a frame because `Backend.interrupt` was called."""
+
+
 class Backend(Protocol):
     """A camera that delivers raw frames with manual exposure and gain.
 
-    All methods are called from the camera service's thread only, except `sensor_modes`, `exposure_limits`,
-    `gain_limits` and the attributes, which are fixed after construction.
+    All methods are called from the camera service's thread only, except `interrupt`, which any thread may call, and
+    `sensor_modes`, `exposure_limits`, `gain_limits` and the attributes, which are fixed after construction.
     """
 
     model: str
@@ -140,5 +144,15 @@ class Backend(Protocol):
         ...
 
     def next_frame(self, dng_path: Path | None = None) -> Frame:
-        """Block until the next frame arrives and return it; if `dng_path` is given, also save the frame as a DNG."""
+        """Block until the next frame arrives and return it; if `dng_path` is given, also save the frame as a DNG.
+
+        Raises `FrameInterrupted` soon after `interrupt` is called, even during an exposure of minutes. The camera must
+        then be stopped and started again before the next frame.
+        """
+        ...
+
+    def interrupt(self) -> None:
+        """Make the `next_frame` that is waiting, or else the next call, raise `FrameInterrupted`. Returns at once.
+        An interruption lasts until a `next_frame` takes it up, across `stop` and `start`, so that one that arrives
+        while the camera restarts is not lost."""
         ...
