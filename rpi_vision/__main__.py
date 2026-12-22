@@ -1,12 +1,15 @@
-"""Command line: `rpi-vision gui` or `rpi-vision modes`."""
+"""Command line: `rpi-vision gui`, `rpi-vision serve` or `rpi-vision modes`."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
+import threading
 from pathlib import Path
 
+from .api import DEFAULT_PORT, ApiServer
 from .backend import Backend
 from .service import CameraService
 from .settings import Settings
@@ -41,6 +44,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
     gui = sub.add_parser("gui", help="touch screen GUI")
     gui.add_argument("--windowed", action="store_true", help="800x480 window instead of full screen")
+    gui.add_argument("--http", action="store_true", help="also serve the HTTP API on the PC link")
+    gui.add_argument("--http-port", type=int, default=DEFAULT_PORT, help=f"HTTP port (default {DEFAULT_PORT})")
+
+    serve = sub.add_parser("serve", help="serve the HTTP API on the PC link, without the GUI")
+    serve.add_argument("--http-port", type=int, default=DEFAULT_PORT, help=f"HTTP port (default {DEFAULT_PORT})")
 
     sub.add_parser("modes", help="list the camera's sensor modes and limits, then exit")
     return parser.parse_args(argv)
@@ -63,13 +71,40 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings(exposure_us=args.exposure_ms * 1000, gain=args.gain, label=args.label)
     service = CameraService(backend, args.out, settings)
+    server = None
     service.start()
     try:
+        if args.command == "serve" or args.http:
+            server = start_server(service, args.http_port)
+        if args.command == "serve":
+            wait_for_signal()
+            return 0
         from . import gui
 
         return gui.run(service, fullscreen=not args.windowed, argv=[sys.argv[0]])
     finally:
+        if server is not None:
+            server.close()
         service.stop()
+
+
+def start_server(service: CameraService, port: int) -> ApiServer:
+    try:
+        server = ApiServer(service, "0.0.0.0", port)
+    except OSError as exc:
+        raise SystemExit(f"cannot serve the HTTP API on port {port}: {exc}") from exc
+    server.start()
+    logging.getLogger(__name__).info("serving the HTTP API on port %d, on link-local addresses only", server.port)
+    return server
+
+
+def wait_for_signal() -> None:
+    """Block until SIGTERM or SIGINT."""
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    while not stop.wait(1.0):
+        pass
 
 
 if __name__ == "__main__":

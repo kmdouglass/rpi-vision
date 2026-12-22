@@ -35,7 +35,7 @@ own host alias instead (`Host github-rpi-vision`, with `HostName github.com`) an
 Then install the app:
 
 ```sh
-sudo apt install -y python3-picamera2 python3-pyqt6 python3-setuptools python3-wheel
+sudo apt install -y python3-picamera2 python3-pyqt6 python3-pil python3-setuptools python3-wheel
 git clone git@github.com:kmdouglass/rpi-vision.git ~/src/rpi-vision
 python3 -m venv --system-site-packages ~/.venvs/rpi-vision        # sees the apt packages above
 ~/.venvs/rpi-vision/bin/pip install --no-deps --no-build-isolation -e ~/src/rpi-vision   # see Dependencies
@@ -85,6 +85,8 @@ the Picamera2 backend against real hardware.
 
 ```sh
 rpi-vision gui                         # full screen on the touch display
+rpi-vision gui --http                  # with the HTTP API for the microscope PC
+rpi-vision serve                       # the HTTP API alone, without a display
 rpi-vision --simulate gui --windowed   # on a computer without a camera
 ```
 
@@ -104,9 +106,10 @@ top, and a log-scaled histogram at the bottom right (the last bin, red, is satur
   label, and *Quit app*.
 - **Capture:** waits until a frame shows the requested exposure and gain (at most 15 frames), then saves.
 
-For now the app is used only on the Pi's touch screen. To analyze captures on another computer, connect it to the
-Pi with an Ethernet cable and copy them over SSH, as [docs/pc-link.md](docs/pc-link.md) describes, or use a USB
-drive.
+**From the microscope PC.** Connect the PC to the Pi with an Ethernet cable, as
+[docs/pc-link.md](docs/pc-link.md) describes. With `--http` (or `serve`), programs on the PC control the camera,
+take raw frames and download captures through the HTTP API ([docs/http-api.md](docs/http-api.md)), and can lock the
+touch screen while they run. Captures can also be copied over SSH, or with a USB drive.
 
 ## Files
 
@@ -136,12 +139,12 @@ native DN, and converts `SensorBlackLevels` (given on a 16-bit scale) the same w
 ## Develop and test
 
 The tests and the simulated camera run on any computer. With Nix, `nix-shell` (or direnv, through
-[`.envrc`](.envrc)) provides Python, PyQt6, pytest and ruff, and installs the app in editable mode into
+[`.envrc`](.envrc)) provides Python, PyQt6, Pillow, pytest and ruff, and installs the app in editable mode into
 `.venv`. Without Nix, use a virtual environment:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[gui,test]'
+pip install -e '.[gui,web,test]'
 ```
 
 Then:

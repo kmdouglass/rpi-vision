@@ -16,7 +16,7 @@ Never commit to `main`. If you are on `main`, create a branch first, named `<typ
 ## 2. Run the checks
 
 Run these from the repository root, in the development environment described in the README (the Nix shell, or a
-virtual environment with `pip install -e '.[gui,test]'`). Stop at the first failure.
+virtual environment with `pip install -e '.[gui,web,test]'`). Stop at the first failure.
 
 ```sh
 ruff format .

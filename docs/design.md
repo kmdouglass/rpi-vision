@@ -40,9 +40,11 @@ statistics use the two green channels of the Bayer mosaic.
 ```
 
 - **One process owns the camera.** libcamera lets only one process open it, so every front end goes through one
-  `CameraService` in the same process. The touch screen GUI is the only front end for now. An HTTP API for the
-  microscope PC, on a direct Ethernet link, is planned as a second front end on the same service
-  ([http-api.md](http-api.md), over the link in [pc-link.md](pc-link.md)).
+  `CameraService` in the same process. There are two front ends: the touch screen GUI and an HTTP API for the
+  microscope PC on a direct Ethernet link ([http-api.md](http-api.md), over the link in [pc-link.md](pc-link.md)).
+  Either can run alone (`rpi-vision gui`, `rpi-vision serve`) or both together (`rpi-vision gui --http`). Every
+  change goes through the service, which publishes it as an event, and a client of the API can take control so that
+  the touch screen cannot change settings while a script runs.
 - **The preview is made from the raw stream,** not the image signal processor's output: the green pixels of the Bayer
   mosaic, scaled linearly from the black level to the white level (or to the brightest pixel, with *Auto*). Saturated
   pixels are red. What the preview shows is what gets saved.
@@ -51,7 +53,7 @@ statistics use the two green channels of the Bayer mosaic.
 
 ### Threads
 
-Everything runs in one process, with three threads of the app's own:
+Everything runs in one process, with these threads of the app's own:
 
 - **Main thread: the Qt GUI.** It runs the Qt event loop. A timer calls `MainWindow.refresh()`, which takes the
   latest frame from the service and renders the preview, the statistics and the histogram (`preview.py`) on this
@@ -60,11 +62,16 @@ Everything runs in one process, with three threads of the app's own:
   waits for frames, applies changes of exposure, gain and sensor mode, and takes the frames of a capture.
 - **Writer thread (`rpi-vision-writer`):** a one-worker `ThreadPoolExecutor` in the service. It writes the `.npy`
   and `.json` files (`storage.py`), so that a slow SD card does not hold up the camera.
+- **HTTP threads, with the API on (`rpi-vision-http`):** one accepts connections, and each connection gets a daemon
+  thread of its own (`ThreadingHTTPServer`). A snap waits on the service's condition for a suitable frame; the MJPEG
+  stream and the event stream hold their threads for as long as the client stays connected.
 
 The threads share state only through `CameraService`, under one `threading.Condition`:
 
-- **Commands change state, the camera thread acts.** The GUI calls `update()` and `request_capture()`, which only
-  change that state under the lock; the camera thread applies them on its next frame.
+- **Commands change state, the camera thread acts.** The front ends call `update()` and `request_capture()`,
+  which only change that state under the lock; the camera thread applies them on its next frame. Each change is
+  appended to a short list of events, which the API's event stream reads; the GUI notices changes from its refresh
+  timer.
 - **Frames are shared, not copied.** The camera thread publishes each frame as the latest, and the GUI reads it.
   `Frame` is immutable, so no copy is needed: a frozen dataclass whose pixels are a read-only array view and whose
   metadata is a read-only mapping. A capture crops with `dataclasses.replace`, which makes a new frame.

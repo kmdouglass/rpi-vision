@@ -8,7 +8,7 @@ import pytest
 from conftest import wait_idle
 
 from rpi_vision.backend import Frame
-from rpi_vision.service import CameraService, is_settled, max_frames
+from rpi_vision.service import CameraService, ControlLocked, ControlState, is_settled, max_frames
 from rpi_vision.settings import Roi, Settings
 from rpi_vision.simulated import SimulatedBackend
 
@@ -126,7 +126,9 @@ def test_a_failed_capture_is_recorded(service, monkeypatch):
     service.update(n_frames=5)
     assert service.request_capture()
     deadline = time.monotonic() + 10
-    while not service.captures() or service.error is not None:
+    # The failed capture is listed just before the camera loop records the error, so wait for the status that follows
+    # the restart.
+    while not service.message.startswith("Capture") or service.error is not None:
         assert time.monotonic() < deadline
         real_sleep(0.01)
     (result,) = service.captures()
@@ -153,3 +155,90 @@ def test_a_capture_uses_settings_changed_while_it_waited(service, monkeypatch):
     wait_idle(service)
     (result,) = service.captures()
     assert changed and result.n_frames == 3 and result.name.endswith("_changed")
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clocked(tmp_path):
+    clock = FakeClock()
+    svc = CameraService(SimulatedBackend(seed=0, frame_rate_limit=False), tmp_path, control_ttl_s=30.0, clock=clock)
+    svc.start()
+    yield svc, clock
+    svc.stop()
+
+
+def test_control_expires_without_requests(clocked):
+    svc, clock = clocked
+    token, state = svc.acquire_control("pc")
+    assert state == ControlState("pc", 30.0)
+    clock.now += 29
+    assert svc.control_state().held
+    with pytest.raises(ControlLocked):
+        svc.update(gain=2.0)
+    clock.now += 2
+    assert not svc.control_state().held
+    assert svc.update(gain=2.0).gain == 2.0
+    kinds = [e.data.held for e in svc.events_after(0, 0) if e.kind == "control"]
+    assert kinds == [True, False]
+    # The old token no longer holds control, and taking it again gives a new one.
+    new_token, _ = svc.acquire_control("pc", token)
+    assert new_token != token
+
+
+def test_control_does_not_expire_during_a_request(clocked):
+    svc, clock = clocked
+    token, _ = svc.acquire_control("pc")
+    with svc.using_control(token):
+        clock.now += 600  # a long exposure
+        assert svc.control_state() == ControlState("pc", 30.0)
+    clock.now += 29  # renewed when the request ended
+    assert svc.control_state().held
+    with svc.using_control("someone else"):
+        clock.now += 2
+    assert not svc.control_state().held
+
+
+def test_renewing_and_releasing_control(clocked):
+    svc, clock = clocked
+    token, _ = svc.acquire_control("pc")
+    clock.now += 20
+    assert svc.acquire_control("pc", token)[0] == token
+    clock.now += 20
+    assert svc.control_state().held
+    with pytest.raises(ControlLocked):
+        svc.acquire_control("other")
+    with pytest.raises(ControlLocked):
+        svc.release_control("wrong")
+    svc.release_control(token)
+    assert not svc.control_state().held
+    with pytest.raises(ValueError):
+        svc.acquire_control(" ")
+
+
+def test_snap_returns_a_settled_frame_of_the_current_settings(service):
+    service.update(exposure_us=4_000, gain=1.5, roi=Roi(500, 300, 200, 100))
+    result = service.snap()
+    assert result.settled and result.frame.raw.shape == (100, 200)
+    assert result.frame.exposure_us == 4_000 and result.frame.analogue_gain == 1.5
+
+
+def test_snap_times_out(service):
+    with pytest.raises(TimeoutError):
+        service.snap(timeout=1e-6)
+
+
+def test_capture_ids_and_events(service):
+    first = service.request_capture()
+    wait_idle(service)
+    second = service.request_capture()
+    wait_idle(service)
+    assert (first, second) == (1, 2)
+    assert [c.id for c in service.captures()] == [2, 1]
+    assert [e.data.id for e in service.events_after(0, 0) if e.kind == "capture"] == [1, 2]

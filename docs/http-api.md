@@ -4,7 +4,8 @@ The app on the Pi serves an HTTP API, so that a program on another machine can c
 frames. It is the second front end on the same `CameraService` as the touch screen (see [design.md](design.md)),
 reached over the direct Ethernet link described in [pc-link.md](pc-link.md).
 
-> **Status:** a design, not yet implemented. Version 1 is what this page describes.
+> **Status:** version 1 is implemented (`rpi_vision/api.py`) and tested on the simulated camera, not yet on
+> the Pi.
 
 ## Goals
 
@@ -15,9 +16,10 @@ reached over the direct Ethernet link described in [pc-link.md](pc-link.md).
   PC does not always have the touch screen, so neither path depends on the other.
 - **One camera, several front ends.** Settings changed over the API show on the touch screen at once, and the
   reverse. A client can lock the touch screen while a script runs.
-- **No new dependencies.** The server uses the standard library's `http.server.ThreadingHTTPServer`, one daemon
-  thread per connection, so the long-lived stream and events responses do not block other requests, and the Pi keeps
-  working offline with its apt packages.
+- **Few dependencies.** The server uses the standard library's `http.server.ThreadingHTTPServer`, one daemon
+  thread per connection, so the long-lived stream and events responses do not block other requests. Only the JPEG
+  previews need a package, Pillow, which Raspberry Pi OS provides (`python3-pil`); without it they answer `501`. The
+  Pi keeps working offline with its apt packages.
 
 Out of scope for version 1: sequence acquisition (streaming every frame to the client), Micro-Manager integration,
 and authentication.
@@ -30,7 +32,7 @@ and authentication.
 | `rpi-vision gui --http` | The touch screen and the API. |
 | `rpi-vision serve` | The API only, without a display. |
 
-The server listens on port 8080 (`--http-port` changes it).
+The server listens on port 8080 (`--http-port` changes it). `serve` runs until it gets SIGTERM or Ctrl+C.
 
 ## Safety on the link
 
@@ -63,10 +65,13 @@ server enforces it:
 |---|---|
 | `400 Bad Request` | The body is not valid JSON, or a field has the wrong type or an unknown name. |
 | `404 Not Found` | No such path, capture or file. |
+| `405 Method Not Allowed` | The path exists, but not with this method. |
 | `409 Conflict` | A capture is already running, or the lock is held by another client. |
 | `415 Unsupported Media Type` | A request that changes something is not `application/json`. |
 | `421 Misdirected Request` | The `Host` header names an unknown host. |
 | `423 Locked` | Another client holds the lock and the request does not carry its token. |
+| `501 Not Implemented` | A JPEG preview was asked for, and Pillow is not installed. |
+| `503 Service Unavailable` | The camera has not delivered a frame yet, or the app is stopping. |
 | `504 Gateway Timeout` | No frame with the current settings arrived in time. |
 
 ## Endpoints
@@ -180,8 +185,8 @@ captures too. Ids count up from 1 while the app runs.
 
 ```json
 [
-  {"id": 7, "name": "20261222/20261222_101503_120_bfp", "requested_at": "2026-12-22T10:15:03Z",
-   "settled": true, "error": null,
+  {"id": 7, "name": "20261222/20261222_101503_120_bfp", "requested_at": "2026-12-22T10:15:03.098+00:00",
+   "finished_at": "2026-12-22T10:15:04.512+00:00", "n_frames": 1, "settled": true, "error": null,
    "files": ["/api/v1/files/20261222/20261222_101503_120_bfp.npy",
              "/api/v1/files/20261222/20261222_101503_120_bfp.json"]}
 ]
@@ -202,28 +207,31 @@ The live view as an MJPEG stream, for a browser or a viewer. Frames are previews
 ### `GET /api/v1/events`
 
 A [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream, so that clients learn
-of changes without polling. Each event carries JSON:
+of changes without polling. Each event has an `id`, and a client that reconnects with `Last-Event-ID` gets the
+events it missed, of the last 256. A comment line every 15 s keeps the connection open. Each event carries JSON:
 
 | Event | Sent when | Data |
 |---|---|---|
 | `settings` | The settings change, from any front end. | The settings now in force. |
 | `capture` | A capture finishes or fails. | The entry from `GET /captures`. |
-| `lock` | The lock is taken, renewed by another client, released or expires. | The `lock` object from `/state`. |
+| `lock` | The lock is taken, released or expires. | The `lock` object from `/state`. |
 | `error` | The camera reports an error. | `{"error": "..."}` |
 
 ### The lock: `POST`, `DELETE /api/v1/lock`
 
 A client takes the lock so that a script runs without the touch screen or another client changing the settings.
 
-- `POST /api/v1/lock` with `{"client": "microscope-pc"}` takes it and returns `{"token": "<random>",
-  "expires_in_s": 30}`. Posting again with the token in an `X-Lock-Token` header renews it. If another client holds
-  it, the answer is `409`.
+- `POST /api/v1/lock` with `{"client": "microscope-pc"}` takes it and returns `{"token": "<random>", "held":
+  true, "client": "microscope-pc", "expires_in_s": 30}`. The client name is 1 to 64 characters. Posting again with
+  the token in an `X-Lock-Token` header renews it (the name can then be left out). If another client holds it, the
+  answer is `409`.
 - While the lock is held, a request that changes something (`PATCH /settings`, `POST /snap`, `POST /captures`) must
   carry the token in `X-Lock-Token`, or it gets `423 Locked`. Reading state, frames, files, the stream and events
   needs no token.
 - The touch screen shows that the camera is controlled by `<client>` and disables its controls, but keeps the live
   view.
-- `DELETE /api/v1/lock` with the token releases it.
+- `DELETE /api/v1/lock` with the token releases it (`204`). Releasing a lock nobody holds does nothing; releasing
+  another client's is a `423`.
 - **The lock expires** 30 s after it was last taken or renewed, so that a script that crashes does not leave the
   touch screen locked. A request that carries the token renews the lock, and the lock does not expire while such a
   request is in progress, so a snap with a long exposure keeps it; the 30 s count from when the request ends. A

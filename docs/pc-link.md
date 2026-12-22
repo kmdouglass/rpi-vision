@@ -7,8 +7,9 @@ link between the two machines is private: nothing on it is routed anywhere else.
 Over the link:
 
 - **Now:** SSH and SFTP, to log in to the Pi and copy captures to the PC.
-- **Planned:** an HTTP API served by the app on the Pi, for live preview, control and raw frames. Its first client
-  will be Python software on the PC; a browser page comes second. See [http-api.md](http-api.md).
+- **The HTTP API** served by the app on the Pi (`rpi-vision gui --http` or `rpi-vision serve`), for control, raw
+  frames and a live view. Its first client will be Python software on the PC; a browser page comes second. See
+  [http-api.md](http-api.md).
 
 Tested in December 2026 with a Raspberry Pi 5 on Raspberry Pi OS Trixie and a Windows PC with a USB-Ethernet
 adapter.
@@ -128,12 +129,13 @@ scp -r <user>@<hostname>.local:rpi-vision-captures/20261221 .
 
 [WinSCP](https://winscp.net/) does the same with a graphical interface, over SFTP.
 
-## Planned: the HTTP API
+## The HTTP API
 
-The app on the Pi will serve an HTTP API on the link, for Python software on the PC: settings, raw frames with their
-metadata, captures saved on the Pi, and a live view. It answers only on the link and refuses unknown host names, and
-it has no authentication, which is acceptable only because the link connects two machines and nothing else. The
-design is in [http-api.md](http-api.md).
+With `rpi-vision gui --http` or `rpi-vision serve`, the app on the Pi serves an HTTP API on the link, on port 8080,
+for Python software on the PC: settings, raw frames with their metadata, captures saved on the Pi, and a live view.
+To check it from the PC, open `http://<hostname>.local:8080/api/v1/state` in a browser. It answers only on the link
+and refuses unknown host names, and it has no authentication, which is acceptable only because the link connects two
+machines and nothing else. The API is described in [http-api.md](http-api.md).
 
 If the PC has a proxy configured (common on institute networks), exclude the Pi from it, or Python's `requests` will
 send the API's requests to the proxy: set `NO_PROXY=.local,169.254.0.0/16`, or create the client's session with
