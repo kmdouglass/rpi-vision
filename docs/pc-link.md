@@ -34,11 +34,12 @@ a short wait (up to about a minute). Leave the adapter's IPv4 settings on *Obtai
 
 ```sh
 sudo nmcli connection add type ethernet ifname eth0 con-name pc-link \
-    ipv4.method link-local ipv6.method link-local connection.autoconnect-priority 10
+    ipv4.method link-local ipv6.method disabled connection.autoconnect-priority 10
 sudo nmcli connection up pc-link
 ip -4 address show eth0     # shows the 169.254.x.x address
 ```
 
+IPv6 is off on the link so that `<hostname>.local` resolves only to the IPv4 address, which the HTTP API needs.
 The priority makes this profile win over NetworkManager's default wired profile, which waits for a DHCP server that
 the link does not have. If the Pi is ever plugged into a network with DHCP, bring the default profile up instead
 (`nmcli connection` lists them).
