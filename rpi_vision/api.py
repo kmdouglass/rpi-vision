@@ -32,6 +32,7 @@ from .backend import Frame
 from .service import (
     CameraService,
     CaptureResult,
+    ControlExpired,
     ControlLocked,
     ControlState,
     Event,
@@ -249,10 +250,13 @@ class _Route:
     method: str
     pattern: re.Pattern[str]
     handler: str
+    # Whether a request with the lock's token keeps the lock while it runs. Not for the streams, which stay open for
+    # as long as the client likes and would keep the lock from ever expiring.
+    holds_lock: bool = True
 
 
-def _route(method: str, path: str, handler: str) -> _Route:
-    return _Route(method, re.compile(PREFIX + path), handler)
+def _route(method: str, path: str, handler: str, holds_lock: bool = True) -> _Route:
+    return _Route(method, re.compile(PREFIX + path), handler, holds_lock)
 
 
 ROUTES = (
@@ -265,8 +269,8 @@ ROUTES = (
     _route("GET", "/captures", "get_captures"),
     _route("POST", "/captures", "post_capture"),
     _route("GET", r"/files/([^/]+)/([^/]+)", "get_file"),
-    _route("GET", "/stream.mjpg", "get_stream"),
-    _route("GET", "/events", "get_events"),
+    _route("GET", "/stream.mjpg", "get_stream", holds_lock=False),
+    _route("GET", "/events", "get_events", holds_lock=False),
     _route("POST", "/lock", "post_lock"),
     _route("DELETE", "/lock", "delete_lock"),
 )
@@ -348,12 +352,13 @@ class Handler(BaseHTTPRequestHandler):
             if not host_allowed(self.headers.get("Host"), self.server.names):
                 raise ApiError(HTTPStatus.MISDIRECTED_REQUEST, "unknown host name")
             url = urlsplit(self.path)
-            handler, args = self._find_route(method, url.path)
+            route, args = self._find_route(method, url.path)
             body = self._parse_body(method, data)
             self.query = {k: v[-1] for k, v in parse_qs(url.query).items()}
             self.body = body
-            with self.service.using_control(self.headers.get(TOKEN_HEADER)):
-                handler(*args)
+            token = self.headers.get(TOKEN_HEADER) if route.holds_lock else None
+            with self.service.using_control(token):
+                getattr(self, route.handler)(*args)
         except ApiError as exc:
             self._send_error(exc.status, exc.message)
         except ControlLocked as exc:
@@ -370,13 +375,13 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("error handling %s %s", method, self.path)
             self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal error")
 
-    def _find_route(self, method: str, path: str) -> tuple[Callable[..., None], tuple[str, ...]]:
+    def _find_route(self, method: str, path: str) -> tuple[_Route, tuple[str, ...]]:
         allowed = []
         for route in ROUTES:
             match = route.pattern.fullmatch(path)
             if match:
                 if route.method == method:
-                    return getattr(self, route.handler), match.groups()
+                    return route, match.groups()
                 allowed.append(route.method)
         if allowed:
             raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, f"use {' or '.join(allowed)}")
@@ -587,10 +592,13 @@ class Handler(BaseHTTPRequestHandler):
             self.server.stopping.wait(max(0.0, interval - (time.monotonic() - started)))
 
     def get_events(self) -> None:
+        latest = self.service.last_event_seq
         try:
-            after = int(self.headers.get("Last-Event-ID") or self.service.last_event_seq)
+            after = int(self.headers.get("Last-Event-ID") or latest)
         except ValueError:
-            after = self.service.last_event_seq
+            after = latest
+        # An id above the latest is from before the app restarted, when the count began again: send only new events.
+        after = min(after, latest)
         self._start_stream("text/event-stream")
         self.wfile.write(b": connected\n\n")
         self.wfile.flush()
@@ -616,13 +624,9 @@ class Handler(BaseHTTPRequestHandler):
         client = self.body.get("client", "")
         if not isinstance(client, str):
             raise ApiError(HTTPStatus.BAD_REQUEST, "client must be a string")
-        token = self.headers.get(TOKEN_HEADER)
-        if not client:
-            current = self.service.control_state()
-            client = current.client or ""
         try:
-            token, state = self.service.acquire_control(client, token)
-        except ControlLocked as exc:
+            token, state = self.service.acquire_control(client, self.headers.get(TOKEN_HEADER))
+        except (ControlLocked, ControlExpired) as exc:
             raise ApiError(HTTPStatus.CONFLICT, str(exc)) from exc
         self._send_json(HTTPStatus.OK, {"token": token, **control_json(state)})
 

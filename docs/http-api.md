@@ -208,7 +208,7 @@ The live view as an MJPEG stream, for a browser or a viewer. Frames are previews
 
 A [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream, so that clients learn
 of changes without polling. Each event has an `id`, and a client that reconnects with `Last-Event-ID` gets the
-events it missed, of the last 256. A comment line every 15 s keeps the connection open. Each event carries JSON:
+events it missed, of the last 256 (after the app restarts, only new ones). A comment line every 15 s keeps the connection open. Each event carries JSON:
 
 | Event | Sent when | Data |
 |---|---|---|
@@ -224,7 +224,8 @@ A client takes the lock so that a script runs without the touch screen or anothe
 - `POST /api/v1/lock` with `{"client": "microscope-pc"}` takes it and returns `{"token": "<random>", "held":
   true, "client": "microscope-pc", "expires_in_s": 30}`. The client name is 1 to 64 characters. Posting again with
   the token in an `X-Lock-Token` header renews it (the name can then be left out). If another client holds it, the
-  answer is `409`.
+  answer is `409`; so it is if the token no longer holds the lock, because the lock expired or was released. The
+  client then takes it again without the old token, knowing that the settings may have changed meanwhile.
 - While the lock is held, a request that changes something (`PATCH /settings`, `POST /snap`, `POST /captures`) must
   carry the token in `X-Lock-Token`, or it gets `423 Locked`. Reading state, frames, files, the stream and events
   needs no token.
@@ -234,7 +235,8 @@ A client takes the lock so that a script runs without the touch screen or anothe
   another client's is a `423`.
 - **The lock expires** 30 s after it was last taken or renewed, so that a script that crashes does not leave the
   touch screen locked. A request that carries the token renews the lock, and the lock does not expire while such a
-  request is in progress, so a snap with a long exposure keeps it; the 30 s count from when the request ends. A
+  request is in progress, so a snap with a long exposure keeps it; the 30 s count from when the request ends. The
+  stream and the events, which stay open, neither keep nor renew it. A
   script that pauses between requests renews it with `POST /lock`, for example every 10 s.
 
 Without the lock, the front ends take turns: the last change wins, and every front end sees it.

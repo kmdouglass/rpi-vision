@@ -8,7 +8,8 @@ import pytest
 from conftest import wait_idle
 
 from rpi_vision.api import ApiServer, host_allowed, host_names, is_link_address, parse_settings
-from rpi_vision.service import ControlLocked
+from rpi_vision.service import CameraService, ControlLocked
+from rpi_vision.simulated import SimulatedBackend
 
 
 @pytest.fixture
@@ -382,4 +383,53 @@ def test_a_refused_request_does_not_spoil_a_kept_alive_connection(server):
     conn.request("GET", "/api/v1/settings")
     response = conn.getresponse()
     assert response.status == 200 and json.loads(response.read())["gain"] == 1.0
+    conn.close()
+
+
+def test_renewing_an_expired_lock_says_so(server, service):
+    token = json.loads(request(server, "POST", "/lock", {"client": "pc"})[2])["token"]
+    auth = {"X-Lock-Token": token}
+    assert json.loads(request(server, "POST", "/lock", {}, headers=auth)[2])["client"] == "pc"
+    service.release_control(token)  # as if it expired
+    status, _, data = request(server, "POST", "/lock", {}, headers=auth)
+    assert status == 409 and "expired" in json.loads(data)["error"]
+    assert request(server, "POST", "/lock", {"client": "pc"})[0] == 200
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_open_streams_do_not_keep_the_lock(tmp_path):
+    clock = FakeClock()
+    svc = CameraService(SimulatedBackend(seed=0, frame_rate_limit=False), tmp_path, clock=clock)
+    svc.start()
+    srv = ApiServer(svc, "127.0.0.1", 0)
+    srv.start()
+    try:
+        token, _ = svc.acquire_control("pc")
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
+        conn.request("GET", "/api/v1/events", headers={"X-Lock-Token": token})
+        response = conn.getresponse()
+        assert response.readline() == b": connected\n"
+        clock.now += 31
+        assert not svc.control_state().held
+        conn.close()
+    finally:
+        srv.close()
+        svc.stop()
+
+
+def test_an_event_id_from_before_a_restart_is_ignored(server, service):
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    conn.request("GET", "/api/v1/events", headers={"Last-Event-ID": "500"})
+    response = conn.getresponse()
+    assert response.readline() == b": connected\n"
+    service.update(gain=3.0)
+    kind, data = read_event(response)
+    assert kind == "settings" and data["gain"] == 3.0
     conn.close()

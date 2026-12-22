@@ -8,7 +8,7 @@ import pytest
 from conftest import wait_idle
 
 from rpi_vision.backend import Frame
-from rpi_vision.service import CameraService, ControlLocked, ControlState, is_settled, max_frames
+from rpi_vision.service import CameraService, ControlExpired, ControlLocked, ControlState, is_settled, max_frames
 from rpi_vision.settings import Roi, Settings
 from rpi_vision.simulated import SimulatedBackend
 
@@ -187,8 +187,10 @@ def test_control_expires_without_requests(clocked):
     assert svc.update(gain=2.0).gain == 2.0
     kinds = [e.data.held for e in svc.events_after(0, 0) if e.kind == "control"]
     assert kinds == [True, False]
-    # The old token no longer holds control, and taking it again gives a new one.
-    new_token, _ = svc.acquire_control("pc", token)
+    # The old token no longer holds control: renewing with it says so, and taking control again gives a new one.
+    with pytest.raises(ControlExpired):
+        svc.acquire_control("pc", token)
+    new_token, _ = svc.acquire_control("pc")
     assert new_token != token
 
 

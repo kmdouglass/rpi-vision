@@ -243,6 +243,8 @@ class MenuDialog(QtWidgets.QDialog):
         label_row.addWidget(self.label, 1)
         layout.addLayout(label_row)
 
+        self._shown = self._values()
+
         info_label = QtWidgets.QLabel(f"Saving to {service.out_dir}")
         info_label.setObjectName("status")
         info_label.setWordWrap(True)
@@ -272,19 +274,23 @@ class MenuDialog(QtWidgets.QDialog):
         self.reject()
         self.quit_requested.emit()
 
+    def _values(self) -> dict[str, object]:
+        mode_index = next((i for i, b in enumerate(self.mode_buttons) if b.isChecked()), None)
+        return {
+            "mode_index": mode_index,
+            "save_npy": self.save_npy.isChecked(),
+            "save_dng": self.save_dng.isChecked(),
+            "label": self.label.text().strip(),
+        }
+
     def accept(self) -> None:
-        mode_index = next(
-            (i for i, b in enumerate(self.mode_buttons) if b.isChecked()), self.service.settings.mode_index
-        )
-        try:
-            self.service.update(
-                mode_index=mode_index,
-                save_npy=self.save_npy.isChecked(),
-                save_dng=self.save_dng.isChecked(),
-                label=self.label.text().strip(),
-            )
-        except ControlLocked:
-            pass  # control was taken while the menu was open
+        # Only what the user changed here: another front end may have changed the rest while the menu was open.
+        changes = {k: v for k, v in self._values().items() if v != self._shown[k] and v is not None}
+        if changes:
+            try:
+                self.service.update(**changes)
+            except ControlLocked:
+                pass  # control was taken while the menu was open
         super().accept()
 
 

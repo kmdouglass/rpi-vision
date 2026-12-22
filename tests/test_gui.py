@@ -148,3 +148,15 @@ def test_controls_are_locked_while_a_client_has_control(window, service):
     assert win.exposure.isEnabled() and win.capture_button.isEnabled()
     win._step_exposure(1)
     assert service.settings.exposure_us == 12_500
+
+
+def test_the_menu_keeps_changes_made_elsewhere_while_it_was_open(window, service):
+    _, win = window
+    menu = gui.MenuDialog(service, win)
+    service.update(label="from-api", mode_index=1, save_npy=True)  # as from the HTTP API
+    menu.accept()  # Done, without touching anything
+    assert service.settings.label == "from-api" and service.settings.mode_index == 1
+    menu = gui.MenuDialog(service, win)
+    menu.label.setText("bfp")
+    menu.accept()
+    assert service.settings.label == "bfp" and service.settings.mode_index == 1

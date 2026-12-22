@@ -52,6 +52,14 @@ class ControlLocked(Exception):
         self.client = client
 
 
+class ControlExpired(Exception):
+    """A client tried to renew control with a token that no longer holds it, because control expired or was
+    released. It has to take control again, knowing that others may have changed the settings meanwhile."""
+
+    def __init__(self) -> None:
+        super().__init__("control expired or was released; take it again without the old token")
+
+
 class InvalidSettings(ValueError):
     """A change of settings that cannot be applied, even after clamping."""
 
@@ -370,23 +378,28 @@ class CameraService:
             self._expire_control()
             return self._control_state()
 
-    def acquire_control(self, client: str, token: str | None = None) -> tuple[str, ControlState]:
-        """Take control of the camera for `client`, or renew it with the `token` it was given. Returns the token and
-        the new state. Raises `ControlLocked` if another client has control."""
+    def acquire_control(self, client: str = "", token: str | None = None) -> tuple[str, ControlState]:
+        """Take control of the camera for `client`, or renew it with the `token` it was given (the name can then be
+        left out). Returns the token and the new state. Raises `ControlLocked` if another client has control, and
+        `ControlExpired` if `token` no longer holds it."""
         client = str(client).strip()
-        if not 1 <= len(client) <= MAX_CLIENT_NAME:
+        if len(client) > MAX_CLIENT_NAME:
             raise ValueError(f"the client name must be 1 to {MAX_CLIENT_NAME} characters")
         with self._lock:
             self._expire_control()
             control = self._control
             if control is not None and control.token != token:
                 raise ControlLocked(control.client)
+            if control is None and token is not None:
+                raise ControlExpired()
             expires_at = self._clock() + self._control_ttl_s
             if control is None:
+                if not client:
+                    raise ValueError(f"the client name must be 1 to {MAX_CLIENT_NAME} characters")
                 self._control = _Control(secrets.token_urlsafe(16), client, expires_at)
                 self._emit("control", self._control_state())
             else:
-                self._control = replace(control, client=client, expires_at=expires_at)
+                self._control = replace(control, client=client or control.client, expires_at=expires_at)
             return self._control.token, self._control_state()
 
     def release_control(self, token: str | None) -> None:
