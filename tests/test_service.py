@@ -244,3 +244,19 @@ def test_capture_ids_and_events(service):
     assert (first, second) == (1, 2)
     assert [c.id for c in service.captures()] == [2, 1]
     assert [e.data.id for e in service.events_after(0, 0) if e.kind == "capture"] == [1, 2]
+
+
+class ModeLimitedBackend(SimulatedBackend):
+    """A camera whose full-resolution mode cannot expose as briefly as its binned one, like the IMX477."""
+
+    def sensor_modes(self):
+        binned, full = super().sensor_modes()
+        return [replace(binned, exposure_limits=(56.0, 674e6)), replace(full, exposure_limits=(110.0, 694e6))]
+
+
+def test_exposure_is_clamped_to_the_mode(tmp_path):
+    svc = CameraService(ModeLimitedBackend(seed=0, frame_rate_limit=False), tmp_path)
+    assert svc.update(exposure_us=60).exposure_us == 60
+    assert svc.update(mode_index=1).exposure_us == 110
+    assert svc.update(exposure_us=60).exposure_us == 110
+    assert svc.mode_exposure_limits(1) == (110.0, 10_000_000.0)  # within the camera's own limits

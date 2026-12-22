@@ -17,13 +17,22 @@ class SensorMode:
     """One readout mode of the sensor.
 
     `size` is the raw frame's (width, height) in the mode's own pixels, and `crop_limits` is the (x, y, width, height)
-    of the area of the full pixel array it reads, in native sensor pixels.
+    of the area of the full pixel array it reads, in native sensor pixels. `exposure_limits`, if the camera reports
+    them, are the shortest and longest exposures in this mode, in microseconds; otherwise the backend's apply.
     """
 
     size: tuple[int, int]
     bit_depth: int
     crop_limits: tuple[int, int, int, int]
     max_fps: float
+    exposure_limits: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        if self.exposure_limits is not None:
+            low, high = self.exposure_limits
+            if not 0 < low <= high:
+                raise ValueError(f"exposure limits must be positive and in order, not {self.exposure_limits}")
+            object.__setattr__(self, "exposure_limits", (float(low), float(high)))
 
     @property
     def binning(self) -> int:

@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import sys
 import types
@@ -59,8 +60,16 @@ class FakePicamera2:
     @property
     def camera_controls(self):
         if not self.modes_read:
-            return {"ExposureTime": (1, 66666, 20000), "AnalogueGain": (1.0, 16.0, 1.0)}
-        return {"ExposureTime": (74, 694422939, 20000), "AnalogueGain": (1.0, 22.2608699798584, 1.0)}
+            return {
+                "ExposureTime": (1, 66666, 20000),
+                "AnalogueGain": (1.0, 16.0, 1.0),
+                "FrameDurationLimits": (33333, 66666, 33333),
+            }
+        return {
+            "ExposureTime": (74, 694422939, 20000),
+            "AnalogueGain": (1.0, 22.2608699798584, 1.0),
+            "FrameDurationLimits": (57502, 694434742, (33333, 33333)),
+        }
 
 
 def test_limits_are_those_of_the_sensor_modes(monkeypatch):
@@ -79,3 +88,15 @@ def test_quiet_logs_keeps_a_level_already_chosen(monkeypatch):
     monkeypatch.delenv("LIBCAMERA_LOG_LEVELS")
     quiet_logs()
     assert os.environ["LIBCAMERA_LOG_LEVELS"] == "*:WARN"
+
+
+def test_frame_duration_follows_the_mode(monkeypatch):
+    monkeypatch.setitem(sys.modules, "picamera2", types.SimpleNamespace(Picamera2=FakePicamera2))
+    backend = PicameraBackend(0)
+    binned, full = backend.sensor_modes()
+    assert binned.exposure_limits == (56.0, 674181621.0) and full.exposure_limits == (110.0, 694422939.0)
+    # The controls' frame duration limits are those of the last mode probed (17.4 fps); each mode gets its own.
+    backend._mode = binned
+    assert backend._manual_controls(10_000, 1.0)["FrameDurationLimits"] == (math.ceil(1e6 / 45.19), 694434742)
+    backend._mode = full
+    assert backend._manual_controls(10_000, 1.0)["FrameDurationLimits"] == (math.ceil(1e6 / 11.72), 694434742)

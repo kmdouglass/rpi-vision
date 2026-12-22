@@ -470,6 +470,7 @@ class Handler(BaseHTTPRequestHandler):
                 "binning": mode.binning,
                 "max_fps": mode.max_fps,
                 "max_frames": max_frames(mode),
+                "exposure_limits_us": list(service.mode_exposure_limits(i)),
             }
             for i, mode in enumerate(service.modes)
         ]
