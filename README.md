@@ -64,7 +64,8 @@ On the Pi, every dependency comes from Raspberry Pi OS through apt, and pip inst
   card.
 
 To start the app at login on the touch screen, copy [`deploy/rpi-vision.desktop`](deploy/rpi-vision.desktop) to
-`~/.config/autostart/`, and to `~/.local/share/applications/` for a menu entry. If the virtual environment is not at
+`~/.config/autostart/`, and to `~/.local/share/applications/` for a menu entry. It starts the HTTP API too
+(`gui --http`), which answers only on the link to the microscope PC. If the virtual environment is not at
 `~/.venvs/rpi-vision`, edit the path in the file. If the display is mounted upside down, rotate it in
 *Screen Configuration*.
 

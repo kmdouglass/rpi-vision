@@ -3,7 +3,8 @@ Type=Application
 Name=rpi-vision
 Comment=Raw camera capture with live preview
 # Edit the path if the virtual environment is elsewhere. Copy this file to ~/.config/autostart/ to start the app at
-# login, and to ~/.local/share/applications/ for a menu entry.
-Exec=sh -c '$HOME/.venvs/rpi-vision/bin/rpi-vision gui'
+# login, and to ~/.local/share/applications/ for a menu entry. --http also serves the HTTP API for the microscope PC
+# (docs/http-api.md), which answers only on the direct Ethernet link.
+Exec=sh -c '$HOME/.venvs/rpi-vision/bin/rpi-vision gui --http'
 Terminal=false
 Categories=Science;
