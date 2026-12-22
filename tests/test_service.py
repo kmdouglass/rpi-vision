@@ -260,3 +260,31 @@ def test_exposure_is_clamped_to_the_mode(tmp_path):
     assert svc.update(mode_index=1).exposure_us == 110
     assert svc.update(exposure_us=60).exposure_us == 110
     assert svc.mode_exposure_limits(1) == (110.0, 10_000_000.0)  # within the camera's own limits
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A service whose camera takes as long as its exposure, which starts at 9 s."""
+    svc = CameraService(SimulatedBackend(seed=0), tmp_path, Settings(exposure_us=9_000_000))
+    svc.start()
+    assert svc.wait_for_frame(0, timeout=10) is not None  # the simulated camera's first frame comes at once
+    yield svc
+    svc.stop()
+
+
+def test_a_change_interrupts_a_long_exposure(slow):
+    started = time.monotonic()
+    slow.update(exposure_us=10_000)
+    deadline = started + 3
+    frame = slow.latest_frame()
+    while frame.exposure_us != 10_000:
+        assert time.monotonic() < deadline, "the change waited for the end of the 9 s exposure"
+        frame = slow.wait_for_frame(frame.sequence, timeout=deadline - time.monotonic()) or frame
+    assert slow.error is None
+
+
+def test_stop_interrupts_a_long_exposure(slow):
+    started = time.monotonic()
+    slow.stop()
+    assert time.monotonic() - started < 2
+    assert not slow._thread

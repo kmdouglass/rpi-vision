@@ -58,8 +58,12 @@ Everything runs in one process, with these threads of the app's own:
 - **Main thread: the Qt GUI.** It runs the Qt event loop. A timer calls `MainWindow.refresh()`, which takes the
   latest frame from the service and renders the preview, the statistics and the histogram (`preview.py`) on this
   thread.
-- **Camera thread (`rpi-vision-camera`): `CameraService._run`.** It is the only thread that calls the backend. It
-  waits for frames, applies changes of exposure, gain and sensor mode, and takes the frames of a capture.
+- **Camera thread (`rpi-vision-camera`): `CameraService._run`.** It is the only thread that calls the backend,
+  except to interrupt it. It waits for frames, applies changes of exposure, gain and sensor mode, and takes the
+  frames of a capture. Exposures can last minutes, so waiting for a frame can be interrupted: when the app stops,
+  and when the mode, exposure or gain changes during an exposure of a second or more (but not during a capture), the
+  service calls `Backend.interrupt()`. The wait then ends within a tenth of a second and the camera restarts with
+  the settings in force, so that no front end waits for the end of an exposure.
 - **Writer thread (`rpi-vision-writer`):** a one-worker `ThreadPoolExecutor` in the service. It writes the `.npy`
   and `.json` files (`storage.py`), so that a slow SD card does not hold up the camera.
 - **HTTP threads, with the API on (`rpi-vision-http`):** one accepts connections, and each connection gets a daemon
