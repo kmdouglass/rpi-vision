@@ -81,8 +81,9 @@ top, and a log-scaled histogram at the bottom right (the last bin, red, is satur
   label, and *Quit app*.
 - **Capture:** waits until a frame shows the requested exposure and gain (at most 15 frames), then saves.
 
-For now the app is used only on the Pi's touch screen. To analyze captures on another computer, copy them off the
-Pi, for example on a USB drive.
+For now the app is used only on the Pi's touch screen. To analyze captures on another computer, connect it to the
+Pi with an Ethernet cable and copy them over SSH, as [docs/pc-link.md](docs/pc-link.md) describes, or use a USB
+drive.
 
 ## Files
 
